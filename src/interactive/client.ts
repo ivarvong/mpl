@@ -143,7 +143,7 @@ function dateStep(art: ArtistInfo, o: number, a: AxisInfo): number {
   return r;
 }
 
-const UNIT = /^(%|‰|°[CF]|[nµu]?s|ms|sec|min|hrs?|h|[kKMGTP]?i?[Bb]|bytes?|bps|[kMG]?Hz|[kM]?[WV]|[mck]?m|k?g|rps|qps)$/;
+const UNIT = /^(%|‰|°[CF]|[nµu]?s|ms|sec|min|hrs?|h|[kKMGTP]?i?[Bb]|bytes?|bps|[kMG]?Hz|[kM]?[WV]|[mck]?m|ft|in|mi|yd|kt|mph|[kh]?Pa|inHg|psi|k?g|rps|qps)$/;
 const RATE = /^[^\s/]+ ?\/ ?[^\s/]+$/;
 /** An axis label read for units. `plain`: appended to values as is ("ms", from "ms", "latency (ms)" or "Latency [ms]");
  *  `muted`: a rate that reads as a phrase ("requests / s"), shown quietly; `name`: the label without its unit ("latency"). */
@@ -182,6 +182,10 @@ export function nearest(arts: readonly ArtistInfo[], px: number, py: number, off
   return best;
 }
 
+/** How far from a pixel an ordered series still has a point there: 1.5 times its mean spacing along `o` (0 x, 1 y), at least 8 px. */
+const snapGap = (series: readonly ArtistInfo[], o: number): number =>
+  Math.max(8, ...series.map((s) => 1.5 * Math.abs(s.p[s.p.length - 2 + o] - s.p[o]) / Math.max(1, s.p.length / 2 - 1)));
+
 // ---------------------------------------------------------------- DOM
 const NS = 'http://www.w3.org/2000/svg';
 const CSS = `[data-mpl-axes] [data-artist]{transition:none}
@@ -196,7 +200,8 @@ const CSS = `[data-mpl-axes] [data-artist]{transition:none}
 .mpl-lg:focus-visible,.mpl-kb:focus-visible{stroke:var(--mpl-focus,Highlight);stroke-width:2}
 .mpl-tip{position:fixed;z-index:2147483647;pointer-events:none;box-sizing:border-box;width:max-content;max-width:min(var(--mpl-tip-max-width,100vw),var(--mpl-tip-room,100vw));overflow-wrap:anywhere;font:var(--mpl-tip-font,12px/1.4 system-ui,sans-serif);font-variant-numeric:tabular-nums;background:var(--mpl-tip-bg,Canvas);color:var(--mpl-tip-fg,CanvasText);border:1px solid var(--mpl-tip-border,GrayText);border-radius:var(--mpl-tip-radius,4px);padding:var(--mpl-tip-padding,4px 8px);box-shadow:var(--mpl-tip-shadow,0 2px 8px rgb(0 0 0/.18))}
 .mpl-tip-compact{font-size:var(--mpl-tip-compact-size,11px);line-height:1.3;padding:var(--mpl-tip-compact-padding,3px 6px)}
-.mpl-tip[hidden]{display:none}.mpl-tip b{font-weight:600;margin-right:.5em}.mpl-tip i{display:inline-block;width:.7em;height:.7em;border-radius:2px;margin-right:.4em}.mpl-tip small{display:block;font-size:var(--mpl-tip-small-size,smaller);opacity:.7}.mpl-tip u{text-decoration:none;opacity:.7}`;
+.mpl-tip[hidden]{display:none}.mpl-tip b{font-weight:600;margin-right:.5em}.mpl-tip i{display:inline-block;width:.7em;height:.7em;border-radius:2px;margin-right:.4em}.mpl-tip small{display:block;font-size:var(--mpl-tip-small-size,smaller);opacity:.7}.mpl-tip u{text-decoration:none;opacity:.7}
+.mpl-tip-r{display:flex;align-items:baseline}.mpl-tip-r span{margin-left:auto;padding-left:1em;white-space:nowrap}.mpl-tip-r span+u{margin-left:.3em}.mpl-tip-r:not(.mpl-tip-active){opacity:.75}.mpl-tip-r:not(.mpl-tip-active) b{font-weight:400}.mpl-tip-h{margin-top:.3em;padding-top:.2em;border-top:1px solid GrayText}`;
 
 const el = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Readonly<Record<string, string | number>>): SVGElementTagNameMap[K] => {
   const e = document.createElementNS(NS, tag);
@@ -229,7 +234,8 @@ function sameX(a: AxesInfo, b: AxesInfo): boolean {
   return union > 0 && (Math.min(hi1, hi2) - Math.max(lo1, lo2)) / union >= 0.8;
 }
 type Entry = { readonly svg: SVGSVGElement; readonly k: number; readonly info: AxesInfo; readonly gid: number; readonly lead: boolean };
-type Painter = { readonly paint: (gid: number, v: number, skip: readonly number[], svg: SVGSVGElement, hit: readonly ArtistInfo[]) => void; readonly clear: () => void };
+/** `paint` returns the readout of its synced panels at that x (`readout: 'synced'`): a heading and rows per panel. */
+type Painter = { readonly paint: (gid: number, v: number, skip: readonly number[], svg: SVGSVGElement, hit: readonly ArtistInfo[]) => readonly HTMLElement[]; readonly clear: () => void };
 /** The Axes that sync with each other: one per figure by default, one per name across figures. */
 export type Hub = { readonly entries: Entry[]; readonly painters: Set<Painter>; readonly zooms: Set<HubZoom>; last: readonly number[] };
 /** A zoom controller as its hub sees it: another figure's x-limits arriving, and a reset. */
@@ -261,7 +267,7 @@ type Live = { readonly k: number; readonly info: AxesInfo; readonly groups: Read
 /** The SVG currently showing the readout: what another SVG, a tap outside, Escape or a scroll asks of it. */
 type Owner = { readonly svg: SVGSVGElement; readonly hide: () => void; readonly place: () => void };
 /** The tooltip one attach() shares among its SVGs, its settings, and which SVG holds it (at most one). */
-type Tip = { readonly el: HTMLDivElement; readonly format: Format; readonly compact: number; readonly gap: number; readonly touchGap: number; readonly margin: number; readonly above: boolean; readonly cursor: boolean; readonly sync: boolean | string; on: readonly Owner[] };
+type Tip = { readonly el: HTMLDivElement; readonly format: Format; readonly compact: number; readonly gap: number; readonly touchGap: number; readonly margin: number; readonly above: boolean; readonly cursor: boolean; readonly sync: boolean | string; readonly readout: Readout; on: readonly Owner[] };
 
 /** The part of `svg` the reader can see, as client [left, top, right, bottom]: its box cut by the viewport and any
  *  ancestor that clips (a sideways-scrolling figure). Empty (right <= left) when it is out of view. */
@@ -293,7 +299,46 @@ function wire(svg: SVGSVGElement, tip: Tip): () => void {
 }
 
 function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>>, at: number[], shown: boolean): () => void {
-  const { format } = tip;
+  const { format } = tip, custom = format !== formatValue;
+  /** One series' value at point j: swatch, name (or a muted fallback), value and unit. barh: the value is along x. */
+  const valueRow = (info: AxesInfo, art: ArtistInfo, j: number): HTMLElement => {
+    const horiz = art.s === 'y', V = horiz ? info.x : info.y, vw = horiz ? 'x' : 'y';
+    const val = art.d[2 * j + (horiz ? 0 : 1)], base = art.b.length > 0 ? art.b[j] : 0, stacked = art.b.length > 0 && base !== 0;
+    // the unit from the value axis' label, else from the title ("API latency (ms, log)")
+    const vu = unitOf(V.t !== '' ? V.t : info.ti), head = html('div'), sw = html('i');
+    sw.style.background = art.c;
+    head.append(sw);
+    // an unlabelled artist is named, muted, by the value axis' label or else the Axes title, without their parentheses
+    const fallback = [unitOf(V.t).name, info.ti.replace(/\s*[([].*$/, '')].find((t) => t !== '' && t.length <= 28) || '';
+    if (art.l !== '') head.append(html('b', art.l), ' '); else if (fallback !== '') head.append(html('u', fallback), ' ');
+    const shown1 = format(stacked ? val - base : val, stacked ? { ...V, s: 'linear' } : V, vw, true, svg);
+    head.append(html('span', custom ? shown1 : glue(shown1, vu.plain)));
+    if (!custom && vu.muted !== '') head.append(' ', html('u', vu.muted));
+    return head;
+  };
+  /** Where point j sits along the position axis, as that axis shows it: a fixed-tick axis shows only a point on a tick.
+   *  `shared`: the unit may come from another Axes sharing that axis (a sharex stack labels only its bottom one). */
+  const position = (info: AxesInfo, art: ArtistInfo, j: number, shared: boolean): readonly string[] => {
+    const horiz = art.s === 'y', P = horiz ? info.y : info.x, at1 = art.d[2 * j + (horiz ? 1 : 0)];
+    const label = [P.t, ...(shared ? axes.map((b) => (horiz ? b.info.y : b.info.x)).filter((q) => q.g >= 0 && q.g === P.g).map((q) => q.t) : [])].find((t) => t !== '') || '';
+    const px1 = format(at1, P.s === 'date' ? { ...P, step: dateStep(art, horiz ? 1 : 0, P) } : P, horiz ? 'y' : 'x', true, svg);
+    const fixedAxis = !custom && P.fixed, onTick = fixedAxis ? tickLabelAt(P.tk, at1) : '';
+    return fixedAxis && onTick === '' ? [] : [fixedAxis ? onTick : custom || P.s === 'date' || P.s === 'cat' ? px1 : glue(px1, unitOf(label).plain)];
+  };
+  /** Every visible series of `a` ordered along `o` (0 x, 1 y) with a point within its snap gap of pixel `q`, one row each,
+   *  `active` emphasised. Where the Axes labels any series, unlabelled ones (decoration) are left out, but never `active`. */
+  const panelRows = (a: Live, q: number, o: number, active: readonly ArtistInfo[]): readonly HTMLElement[] => {
+    const labelled = a.info.a.some((s) => s.l !== '');
+    const series = a.info.a.filter((s) => s.s === (o === 1 ? 'y' : 'x') && s.p.length > 0 && !a.off.has(s.i) && (active.includes(s) || !labelled || s.l !== ''));
+    const gap = snapGap(series, o);
+    return series.flatMap((s) => {
+      const h = nearest([s], q, q);   // an ordered series picks its point along its own axis only
+      if (h.length === 0 || Math.abs(s.p[2 * h[0].j + o] - q) > gap) return [];
+      const row = valueRow(a.info, s, h[0].j);
+      row.className = active.includes(s) ? 'mpl-tip-r mpl-tip-active' : 'mpl-tip-r';
+      return [row];
+    });
+  };
   const axes: Live[] = [];
   for (const g of Array.from(svg.querySelectorAll('g[data-mpl-axes]'))) {
     const md = Array.from(g.children).filter((c) => c.tagName.toLowerCase() === 'metadata');
@@ -328,14 +373,18 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
     g.append(line, ...dots);
     g.style.display = 'none';
     layer.prepend(g);
-    return { a, g, line, series, dots, gid: groupOf(hub[0], svg, a.k, a.info), gap: Math.max(8, ...series.map((s) => 1.5 * Math.abs(s.p[s.p.length - 2] - s.p[0]) / Math.max(1, s.p.length / 2 - 1))) };
+    return { a, g, line, series, dots, gid: groupOf(hub[0], svg, a.k, a.info), gap: snapGap(series, 0) };
   });
   const painter: Painter = {
     paint: (gid, v, skip, from, hit) => {
+      if (svg.getClientRects().length === 0) return [];
+      const panels = new Map<string, HTMLElement[]>();
       for (const g of ghosts) {
         const b = g.a.info.box, x = dataToPixel(g.a.info, 'x', v), within = g.gid === gid && x >= b[0] - 1 && x <= b[2] + 1;
         g.g.style.display = within ? '' : 'none';
         if (!within) continue;
+        const rows = tip.readout === 'synced' ? panelRows(g.a, x, 0, hit) : [];
+        if (rows.length > 0) panels.set(b.join(), [...(panels.get(b.join()) || [html('small', g.a.info.ti || g.a.info.y.t, 'mpl-tip-h')]), ...rows]);
         const own = from === svg && skip.includes(g.a.k);    // under the pointer: its crosshair is already there
         g.line.style.display = own ? 'none' : '';
         if (!own) { g.line.setAttribute('x1', String(x)); g.line.setAttribute('x2', String(x)); }
@@ -345,6 +394,7 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
           if (near) { g.dots[i].setAttribute('cx', String(s.p[2 * h[0].j])); g.dots[i].setAttribute('cy', String(s.p[2 * h[0].j + 1])); }
         });
       }
+      return [...panels.values()].flat();
     },
     clear: () => { for (const g of ghosts) g.g.style.display = 'none'; },
   };
@@ -396,48 +446,38 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
     vx.setAttribute('x1', String(sx)); vx.setAttribute('x2', String(sx)); vx.setAttribute('y1', String(b[1])); vx.setAttribute('y2', String(b[3]));
     hy.setAttribute('y1', String(sy)); hy.setAttribute('y2', String(sy)); hy.setAttribute('x1', String(b[0])); hy.setAttribute('x2', String(b[2]));
     cross.style.display = '';
-    const rows: HTMLElement[] = [];
+    const rows: HTMLElement[] = [], arts = hit.map((v) => v.art);
+    // readout 'series' / 'synced': at an ordered series' snapped position, every series there (and in 'synced' every synced panel)
+    const multi = tip.readout !== 'nearest' && snap && hit[0].art.s !== 'xy';
     undim();
     if (hit.length > 0) {
       const { art, j } = hit[0], owner = here.find((a) => a.info.a[art.i] === art) || axes.find((a) => a.info.a[art.i] === art) || here[0];
       dot.setAttribute('cx', String(art.p[2 * j])); dot.setAttribute('cy', String(art.p[2 * j + 1]));
       dot.style.display = '';
-      // barh: the value is along x and the position along y; everything else the other way round
-      const horiz = art.s === 'y', V = horiz ? owner.info.x : owner.info.y, P = horiz ? owner.info.y : owner.info.x, vw = horiz ? 'x' : 'y', pw = horiz ? 'y' : 'x';
-      const val = art.d[2 * j + (horiz ? 0 : 1)], base = art.b.length > 0 ? art.b[j] : 0;
-      const pos = P.s === 'date' ? { ...P, step: dateStep(art, horiz ? 1 : 0, P) } : P;
-      // the unit from the value axis' label, else from the title ("API latency (ms, log)")
-      const custom = format !== formatValue, vu = unitOf(V.t !== '' ? V.t : owner.info.ti), pu = unitOf(P.t);
-      const head = html('div'), sw = html('i');
-      sw.style.background = art.c;
-      head.append(sw);
-      // an unlabelled artist is named, muted, by the value axis' label or else the Axes title, without their parentheses
-      const fallback = [unitOf(V.t).name, owner.info.ti.replace(/\s*[([].*$/, '')].find((t) => t !== '' && t.length <= 28) || '';
-      if (art.l !== '') head.append(html('b', art.l), ' '); else if (fallback !== '') head.append(html('u', fallback), ' ');
-      const stacked = art.b.length > 0 && base !== 0;
-      const shown1 = format(stacked ? val - base : val, stacked ? { ...V, s: 'linear' } : V, vw, true, svg);
-      head.append(html('span', custom ? shown1 : glue(shown1, vu.plain)));
-      if (!custom && vu.muted !== '') head.append(' ', html('u', vu.muted));
-      rows.push(head);
-      const px1 = format(art.d[2 * j + (horiz ? 1 : 0)], pos, pw, true, svg);
-      // a coordinate the axis does not show is not printed: with fixed tick labels, only a point on a tick reads as that label
-      const fixedAxis = !custom && P.fixed, onTick = fixedAxis ? tickLabelAt(P.tk, art.d[2 * j + (horiz ? 1 : 0)]) : '';
-      const under = fixedAxis && onTick === '' ? [] : [fixedAxis ? onTick : custom || P.s === 'date' || P.s === 'cat' ? px1 : glue(px1, pu.plain)];
-      if (stacked) under.push(`${custom ? format(val, V, vw, true, svg) : glue(format(val, V, vw, true, svg), vu.plain)} total`);
-      if (under.length > 0) rows.push(html('small', under.join(' · ')));
+      const under = [...position(owner.info, art, j, multi)];
+      if (!multi) {
+        rows.push(valueRow(owner.info, art, j));
+        const horiz = art.s === 'y', V = horiz ? owner.info.x : owner.info.y, vw = horiz ? 'x' : 'y', val = art.d[2 * j + (horiz ? 0 : 1)];
+        // a stacked bar: its own height above, the stack's top here
+        if (art.b.length > 0 && art.b[j] !== 0) under.push(`${custom ? format(val, V, vw, true, svg) : glue(format(val, V, vw, true, svg), unitOf(V.t !== '' ? V.t : owner.info.ti).plain)} total`);
+      }
+      if (under.length > 0) rows.push(html('small', under.join(' · '), multi ? 'mpl-tip-x' : ''));
       // only series in the Axes under the pointer (twins included) give way to the hovered one: other panels stay as they are
       for (const a of here) for (const [i, es] of a.groups) {
         const kind = a.info.a[i];
         if ((a !== owner || i !== art.i) && kind && kind.p.length > 0) for (const e of es) { e.classList.add('mpl-dim'); dims.push(e); }
       }
     } else dot.style.display = 'none';
+    const panels: HTMLElement[] = [];
     for (const h of hub) {
       const gid = groupOf(h, svg, here[0].k, here[0].info);
       unpaint();
       if (!spread(h, gid, here[0])) continue;
       h.last = [gid, snap && hit[0].art.s !== 'y' ? hit[0].art.d[2 * hit[0].j] : pixelToData(here[0].info, 'x', x)];
-      for (const p of h.painters) p.paint(gid, h.last[1], here.map((a) => a.k), svg, hit.map((v) => v.art));
+      for (const p of h.painters) panels.push(...p.paint(gid, h.last[1], here.map((a) => a.k), svg, arts));
     }
+    const o = multi && hit[0].art.s === 'y' ? 1 : 0;
+    if (multi) rows.push(...(panels.length > 0 ? panels : here.flatMap((a) => panelRows(a, o === 1 ? sy : sx, o, arts))));
     if (tip.cursor) rows.push(html('small', [format(pixelToData(here[0].info, 'x', x), here[0].info.x, 'x', false, svg),
       ...here.map((a) => format(pixelToData(a.info, 'y', y), a.info.y, 'y', false, svg))].join(' · ')));
     tip.el.replaceChildren(...rows);
@@ -570,7 +610,13 @@ export type AttachOptions = {
   /** The crosshair follows along in Axes that show the same x. true (default): within each figure; a name: also across
    *  every figure attached with that name; false: off. See sameX for the rule. mpl/zoom has the same option. */
   readonly sync: boolean | string;
+  /** What the tooltip lists. 'nearest' (default): the nearest point. 'series': at an ordered series' snapped position,
+   *  every visible series of the hovered Axes (and its twin) with a point there, under the shared position. 'synced': that,
+   *  for every panel synced with it (see `sync`), each under a heading. */
+  readonly readout: Readout;
 };
+/** The readout option of attach(). */
+export type Readout = 'nearest' | 'series' | 'synced';
 
 /**
  * Make every annotated SVG under `root` interactive (fig.toSVG({ interactive: true }), inlined in the page).
@@ -590,7 +636,8 @@ export function attach(root: ParentNode = document, options: Format | Partial<At
   document.body.append(el0);
   const tip: Tip = {
     el: el0, format: typeof o.format === 'function' ? o.format : formatValue, compact: num(o.compact, 480), gap: num(o.gap, 14), touchGap: num(o.touchGap, 32),
-    margin: num(o.margin, 4), above: o.placement === 'above', cursor: o.cursor === true, sync: typeof o.sync === 'string' || o.sync === false ? o.sync : true, on: [],
+    margin: num(o.margin, 4), above: o.placement === 'above', cursor: o.cursor === true, sync: typeof o.sync === 'string' || o.sync === false ? o.sync : true,
+    readout: o.readout === 'series' || o.readout === 'synced' ? o.readout : 'nearest', on: [],
   };
   const svgs = Array.from(root.querySelectorAll('svg')).filter((s) => s.querySelectorAll('g[data-mpl-axes]').length > 0);
   if (root instanceof SVGSVGElement) svgs.push(root);

@@ -8,7 +8,12 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, type Page } from 'playwright';
+import type { Figure } from '../src/index.ts';
+import { registerSidecar, subplots } from '../src/index.ts';
+import { sidecar } from '../src/annotate.ts';
 import { dashboard } from '../examples/_zoom-charts.ts';
+
+registerSidecar(sidecar);
 
 const ROOT = new URL('../', import.meta.url).pathname;
 execFileSync(process.execPath, [join(ROOT, 'examples/interactive.ts')], { stdio: 'pipe' });
@@ -78,6 +83,38 @@ const dataX = (page: Page, id: string, k: number, px: number): Promise<number> =
   const j = JSON.parse(document.querySelector(`#${String(sid)} g[data-mpl-axes="${ax}"] > metadata`)?.textContent ?? '{}');
   return j.x.lim[0] + ((Number(p) - j.box[0]) / (j.box[2] - j.box[0])) * (j.x.lim[1] - j.x.lim[0]);
 }, [id, k, px] as const);
+/** The tooltip of a multi-row readout, by role: the shared position, each panel heading, and each row (name, value, emphasis). */
+type Rows = { x: string; heads: string[]; panels: string[][]; rows: { name: string; value: string; active: boolean }[]; compact: boolean };
+const rowsOf = (page: Page): Promise<Rows> => page.evaluate(async () => {
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const t = document.querySelector<HTMLElement>('.mpl-tip'), out: Rows = { x: '', heads: [], panels: [[]], rows: [], compact: !!t?.classList.contains('mpl-tip-compact') };
+  for (const c of Array.from(t && !t.hidden ? t.children : [])) {
+    if (c.classList.contains('mpl-tip-x')) out.x = c.textContent ?? '';
+    if (c.classList.contains('mpl-tip-h')) { out.heads.push(c.textContent ?? ''); out.panels.push([]); }
+    if (!c.classList.contains('mpl-tip-r')) continue;
+    const name = (c.querySelector('b') ?? c.querySelector('u'))?.textContent ?? '';
+    out.rows.push({ name, value: c.querySelector('span')?.textContent ?? '', active: c.classList.contains('mpl-tip-active') });
+    out.panels[out.panels.length - 1].push(name);
+  }
+  if (out.heads.length > 0) out.panels.shift();   // rows come after a heading in a synced readout
+  return out;
+});
+/** Three panels over time sharing x (labelled only at the bottom): two labelled series and an unlabelled zero line on
+ *  top, one unlabelled series in the middle, one labelled series below. */
+const climb = (): Figure => {
+  const t = Array.from({ length: 200 }, (_, i) => i / 10);
+  const [fig, [acc, vel, hgt]] = subplots(3, 1, { figsize: [6.4, 6], sharex: true, rc: { 'svg.fonttype': 'path' } });
+  acc.plot(t, t.map((s) => Math.sin(s)), { label: 'vertical' });
+  acc.plot(t, t.map((s) => 0.3 * Math.cos(s)), { label: 'lateral' });
+  acc.plot([0, 19.9], [0, 0], { color: '0.6' });   // decoration: in the sidecar, ordered along x, no label
+  acc.set_ylabel('a (m/s²)'); acc.set_title('A. Vertical acceleration'); acc.legend({ loc: 'upper right' });
+  vel.plot(t, t.map((s) => 1 - Math.cos(s)));
+  vel.set_ylabel('velocity (m/s)'); vel.set_title('B. Vertical velocity');
+  hgt.plot(t, t.map((s) => s - Math.sin(s)), { label: 'climbed' });
+  hgt.set_ylabel('height (m)'); hgt.set_xlabel('time (s)'); hgt.set_title('C. Cumulative height climbed');
+  fig.tight_layout();
+  return fig;
+};
 const two = (id: string): string => dashboard().toSVG({ interactive: true, idPrefix: `${id}-` }).replace(/^<svg([^>]*) width="[^"]*" height="[^"]*"/, `<svg$1 id="${id}"`);
 
 try {
@@ -405,6 +442,94 @@ try {
     check(/\b2\b/.test(numeric.replace(/^sin [^ ]+/, '')), 'control: a plain numeric axis keeps its x', numeric);
     const dates = await hover(page, 'dates', 0, 0, 5);
     check(/Oct/.test(dates), 'control: a date axis keeps its date', dates);
+    await page.close();
+  }
+
+  // ------------------------------------------------------------------ readout: 'nearest' (default) | 'series' | 'synced'
+  {
+    const { page: d } = await open(1280, false);
+    const { page: n, errors } = await open(1280, false, { readout: 'nearest' });
+    const t0 = await hover(d, 'dash', 0, 2, 60), t1 = await hover(n, 'dash', 0, 2, 60), r = await rowsOf(n);
+    check(t0 === t1 && /^p99 .* Nov 5, 10:00$/.test(t1) && r.rows.length === 0 && r.x === '', "readout 'nearest' is the default: one series, no rows", `${t0} | ${t1}`);
+    check(errors.length === 0, "readout 'nearest': no page errors", errors.join('; '));
+    await d.close(); await n.close();
+  }
+  {
+    const { page, errors } = await open(1280, false, { readout: 'series' });
+    await (await page.$('#dash'))?.scrollIntoViewIfNeeded();
+    await hover(page, 'dash', 0, 2, 60);
+    let r = await rowsOf(page);
+    check(r.x === 'Nov 5, 10:00' && r.heads.length === 0, "readout 'series': the shared x once, no panel headings", JSON.stringify(r));
+    check(JSON.stringify(r.rows.map((w) => [w.name, w.active])) === '[["p50",false],["p95",false],["p99",true]]', "readout 'series': every series of the hovered Axes, the hovered one emphasised, unlabelled outliers left out", JSON.stringify(r.rows));
+    check(r.rows.every((w) => w.value.endsWith(' ms')), "readout 'series': values with their unit", JSON.stringify(r.rows));
+    // the values are the sidecar's own at that x
+    const want = await page.evaluate(() => JSON.parse(document.querySelector('#dash g[data-mpl-axes="0"] > metadata')?.textContent ?? '{}').a.slice(0, 3).map((s: { d: number[] }) => s.d[121]));
+    check(r.rows.every((w, i) => Math.abs(Number.parseFloat(w.value) - want[i]) <= 0.01 * want[i]), "readout 'series': each value is its series' point at that x", `${JSON.stringify(r.rows.map((w) => w.value))} vs ${JSON.stringify(want)}`);
+    // twins read together: throughput and its 5xx twin
+    await hover(page, 'dash', 2, 0, 60);
+    r = await rowsOf(page);
+    check(JSON.stringify(r.rows.map((w) => w.name)) === '["requests","5xx"]', "readout 'series': the twin's series too", JSON.stringify(r.rows));
+    // a legend toggle takes p95 out of the readout
+    const lg = await page.evaluate(() => { const b = document.querySelectorAll('#dash .mpl-lg')[1].getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; });
+    await page.mouse.click(lg.x, lg.y);
+    await hover(page, 'dash', 0, 2, 60);
+    r = await rowsOf(page);
+    check(JSON.stringify(r.rows.map((w) => w.name)) === '["p50","p99"]', "readout 'series': a series toggled off in the legend is omitted", JSON.stringify(r.rows));
+    // a scatter marker under the pointer is still its own nearest readout
+    const out = await pointAt(page, 'dash', 0, 3, 2);
+    await page.mouse.move(out.x + 1, out.y);
+    check(/^API latency 3[3-9]\d ms Nov 5, 10:00$/.test(await tipText(page)), "readout 'series': on a scatter marker, that marker alone", await tipText(page));
+    check(errors.length === 0, "readout 'series': no page errors", errors.join('; '));
+    await page.close();
+  }
+  {
+    const { page, errors } = await open(1280, false, { readout: 'synced' });
+    await (await page.$('#dash'))?.scrollIntoViewIfNeeded();
+    await hover(page, 'dash', 0, 2, 60);
+    const r = await rowsOf(page);
+    check(r.x === 'Nov 5, 10:00', "readout 'synced': the shared x once at the top", JSON.stringify(r));
+    check(JSON.stringify(r.heads) === '["API latency","Error budget remaining","Throughput and 5xx","CPU"]', "readout 'synced': a section per synced panel, by title, in figure order; histogram and bars stay out", JSON.stringify(r.heads));
+    check(JSON.stringify(r.panels) === '[["p50","p95","p99"],["% left"],["requests","5xx"],["median"]]', "readout 'synced': each panel's visible series; an Axes with no labels keeps its fallback name; the twin under its host", JSON.stringify(r.panels));
+    check(r.rows.filter((w) => w.active).map((w) => w.name).join() === 'p99', "readout 'synced': only the hovered series emphasised", JSON.stringify(r.rows));
+    check(errors.length === 0, "readout 'synced': no page errors", errors.join('; '));
+    await page.close();
+  }
+  // a 3-panel sharex figure: the x unit from the bottom axis, unlabelled decoration skipped, every panel at that x
+  {
+    const client = html.slice(html.indexOf('<script type="module">') + 22, html.lastIndexOf('</script>'));
+    const fig = climb().toSVG({ interactive: true, idPrefix: 'climb-' }).replace(/^<svg([^>]*) width="[^"]*" height="[^"]*"/, '<svg$1 id="climb"');
+    for (const [readout, width, touch] of [['synced', 1280, false], ['synced', 390, true], ['series', 1280, false]] as const) {
+      const at = `readout '${readout}' 3 panels @${width}px${touch ? ' touch' : ''}`;
+      const page = await (await browser.newContext({ viewport: { width, height: 900 }, hasTouch: touch })).newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.evaluate((c) => { (window as unknown as Record<string, unknown>)['mplAttach'] = { readout: c }; }, readout);
+      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:8px}svg{display:block;width:100%;height:auto}</style>${fig}<script type="module">${client}</script>`, { waitUntil: 'load' });
+      await page.waitForFunction(() => document.querySelectorAll('.mpl-overlay').length === 1);
+      const p = await pointAt(page, 'climb', 0, 0, 76);
+      if (touch) await page.touchscreen.tap(p.x, p.y); else await page.mouse.move(p.x, p.y);
+      const r = await rowsOf(page);
+      check(r.x === '7.6 s', `${at}: the shared x, with the unit of the bottom axis' label`, JSON.stringify(r));
+      const sync = readout === 'synced';
+      check(JSON.stringify(r.heads) === (sync ? '["A. Vertical acceleration","B. Vertical velocity","C. Cumulative height climbed"]' : '[]'), `${at}: panel headings`, JSON.stringify(r.heads));
+      check(JSON.stringify(r.panels) === (sync ? '[["vertical","lateral"],["velocity"],["climbed"]]' : '[["vertical","lateral"]]'), `${at}: rows per panel, the unlabelled zero line left out`, JSON.stringify(r.panels));
+      const want = [Math.sin(7.6), 0.3 * Math.cos(7.6), 1 - Math.cos(7.6), 7.6 - Math.sin(7.6)].slice(0, r.rows.length);
+      check(r.rows.length > 0 && r.rows.every((w, i) => Math.abs(Number.parseFloat(w.value) - want[i]) < 0.005), `${at}: every value is its series at x = 7.6`, JSON.stringify(r.rows.map((w) => w.value)));
+      if (touch) {
+        const tip = await rectOf(page, '.mpl-tip'), svg = await rectOf(page, '#climb');
+        check(r.compact && within(tip, svg), `${at}: compact, and inside the chart`, JSON.stringify({ tip, svg }));
+      }
+      check(errors.length === 0, `${at}: no page errors`, errors.join('; '));
+      await page.close();
+    }
+    // across figures: a sync name joins two dashboards' panels into one readout
+    const page = await (await browser.newContext({ viewport: { width: 1000, height: 800 } })).newPage();
+    await page.evaluate(() => { (window as unknown as Record<string, unknown>)['mplAttach'] = { sync: 'ops', readout: 'synced' }; });
+    await page.setContent(`<!doctype html><style>svg{display:block;width:900px;height:auto}</style>${two('one')}${two('two')}<script type="module">${client}</script>`, { waitUntil: 'load' });
+    await page.waitForFunction(() => document.querySelectorAll('.mpl-overlay').length === 2);
+    await hover(page, 'one', 0, 2, 60);
+    const r = await rowsOf(page);
+    check(r.heads.length === 8 && r.heads.filter((h) => h === 'API latency').length === 2, "readout 'synced' with sync: 'ops': the other figure's panels too", JSON.stringify(r.heads));
     await page.close();
   }
 

@@ -413,6 +413,7 @@ attach(document, {
   margin: 4,             // CSS px kept from the chart's edges
   placement: 'auto',     // 'auto': beside a mouse, above a finger; 'above': above and centred for every pointer
   cursor: false,         // true also lists the cursor's own data coordinates under the point
+  readout: 'nearest',    // 'nearest': hovered point only; 'series': every series in hovered Axes; 'synced': every synced panel
 });
 ```
 
