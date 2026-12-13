@@ -76,7 +76,7 @@ Set `fig.strictRendering = true` to reject those diagnostics and non-finite outp
 
 The default interactive sidecar samples large series. For every visible observation, register `fullSidecar` from `mpl/annotate` in place of `sidecar`. Account for proportional memory use and disclosure of the embedded data. Numeric metadata retains full precision. Tooltip text is formatted for display.
 
-A colorbar requires distinct bounds. Give constant inputs an explicit valid range. Boxplot whiskers accept a nonnegative multiplier or two ordered percentiles from 0 through 100.
+Attaching a colorbar expands equal linear limits on both the artist and the bar by 10% of the absolute value on each side (−0.1 to 0.1 at zero). A constant logarithmic input requires explicit, distinct positive bounds. Boxplot whiskers accept a nonnegative multiplier or two ordered percentiles from 0 through 100.
 
 ### `Figure.add_subplot()`
 

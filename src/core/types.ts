@@ -236,18 +236,21 @@ export type TextArtist = {
 };
 /** Complete normalization retained for the artist, rendering and its colorbar. */
 export type Mappable = {
-  readonly cmapName: string; readonly vmin: number; readonly vmax: number;
-  readonly normKind: Norm['kind']; readonly norm: Norm;
+  readonly cmapName: string; vmin: number; vmax: number;
+  readonly normKind: Norm['kind']; norm: Norm;
 };
 /** Scatter: a PathCollection of identical markers at (x, y), size in pt^2 (matplotlib semantics). */
 export type ScatterArtist = {
   readonly kind: 'scatter'; readonly x: Float64Array; readonly y: Float64Array;
   readonly shape: MarkerName; readonly edgeWidthPt: number; readonly label: Label; readonly clip: boolean;
-  readonly collection: ScatterCollection;
+  collection: ScatterCollection;
   /** Collection.zorder: default 1; honoured when given. */
   readonly zorder: number;
   /** ScalarMappable state when c is a numeric array; none for solid/list colours. */
-  readonly mappable: Option<Mappable>;
+  readonly mappable: Option<Mappable & {
+    /** A singular linear scale needs the masked scalar values once more if a colorbar is added. */
+    remap: Option<{ readonly values: Float64Array; readonly alpha: Option<number> }>;
+  }>;
 };
 /** Axes aspect: 'auto' (default) or a fixed data aspect ratio ('equal' → 1), with adjustable='box'. */
 export type Aspect = { readonly kind: 'auto' } | { readonly kind: 'equal' } | { readonly kind: 'ratio'; readonly value: number };

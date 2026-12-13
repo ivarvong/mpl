@@ -73,8 +73,41 @@ test('scalar color bounds and colorbar use the same calibration', () => {
   const [f, a] = subplots();
   assert.throws(() => a.imshow([[1]], { vmin: 3, vmax: 1 }), RangeError);
   assert.throws(() => a.imshow([[1]], { vmin: 0, norm: twoSlopeNorm(-1, 0, 1) }), /norm/);
-  assert.throws(() => f.colorbar(a.imshow([[1]])), /constant/);
+  const log = a.imshow([[1]], { norm: 'log' });
+  assert.throws(() => f.colorbar(log), /constant/);
+  assert.equal(log.norm.kind, 'log');
+  const large = a.imshow([[Number.MAX_VALUE]]);
+  assert.throws(() => f.colorbar(large), /finite/);
+  assert.equal(large.vmin, Number.MAX_VALUE);
   assert.equal(f.axes.length, 1);
+});
+
+test('attaching a colorbar expands a singular linear scale on the image and scatter together with their bars', () => {
+  const [fig, ax] = subplots();
+  const image = ax.imshow([[0, 0], [0, 0]], { interpolation: 'nearest' });
+  assert.throws(() => fig.colorbar(image, { orientation: 'vertical', location: 'top' }), /mutually exclusive/);
+  assert.deepEqual([image.vmin, image.vmax, fig.axes.length], [0, 0, 1]);
+  const bar = fig.colorbar(image);
+  assert.deepEqual(bar.ax.axis().slice(2), [-0.1, 0.1]);
+  assert.deepEqual([image.norm.vmin, image.norm.vmax], [-0.1, 0.1]);
+  fig.tight_layout();
+  assert.doesNotMatch(fig.toSVG(), /NaN|Infinity/);
+
+  for (const edgecolors of ['face', 'red']) {
+    const [f, a] = subplots();
+    const c = Float64Array.of(3, 3, 3);
+    const sc = a.scatter([0, 1, 2], [1, NaN, 2], { c, edgecolors, alpha: 0.4 });
+    assert.deepEqual(sc.collection.faces[0], { kind: 'solid', color: { hex: '#440154', alpha: 0.4 } });
+    assert.equal(c[1], 3);
+    c[0] = -10;
+    const cb = f.colorbar(sc);
+    assert.deepEqual(cb.ax.axis().slice(2), [2.7, 3.3]);
+    const face = { kind: 'solid', color: { hex: '#21918c', alpha: 0.4 } };
+    assert.deepEqual(sc.collection.faces, [face, { kind: 'none' }, face]);
+    assert.deepEqual(sc.collection.edges[0], edgecolors === 'face' ? face : { kind: 'solid', color: { hex: '#ff0000', alpha: 0.4 } });
+    f.tight_layout();
+    assert.doesNotMatch(f.toSVG({ interactive: true }), /NaN|Infinity/);
+  }
 });
 
 test('two-slope image and diverging legend share the exact midpoint, in either orientation', () => {

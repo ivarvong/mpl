@@ -18,6 +18,7 @@ import type { FillStep } from './core/fillbetween.ts';
 import { fillPolygons } from './core/fillbetween.ts';
 import type { PieWedge } from './core/pie.ts';
 import { pieLabelPos, pieWedges, pyPercentFormat, pyStrFormat } from './core/pie.ts';
+import { nonsingular } from './core/ticker.ts';
 import { scaleOf } from './core/ticks.ts';
 import { parseFmt, parseLinestyle, parseMarker } from './core/fmt.ts';
 import type { AxesAnnot } from './core/layout.ts';
@@ -2112,7 +2113,8 @@ export class Axes {
     if (scalar) {
       const norm = resolveNorm(unwrap(parseNormKw({ vmin, vmax, norm: normKw })), values);
       colorList0 = mapPaints(cmap, applyNorm(norm, values, new Float64Array(values.length)));
-      mappable = some({ cmapName: cmap.name, vmin: norm.vmin, vmax: norm.vmax, normKind: norm.kind, norm });
+      const remap = norm.kind === 'linear' && norm.vmin === norm.vmax ? some({ values, alpha }) : none;
+      mappable = some({ cmapName: cmap.name, vmin: norm.vmin, vmax: norm.vmax, normKind: norm.kind, norm, remap });
     } else if (cRaw.kind === 'some') {
       colorList0 = unwrap(parsePaintOrList(c));
       if (colorList0.length !== 1 && colorList0.length !== n) throw new RangeError(`scatter: expected 1 or ${n} colors`);
@@ -2129,8 +2131,9 @@ export class Axes {
     const clip = kw.read(['clip_on', 'clipon', 'clip'], bool('clip_on'), () => true);
     const zorder = kw.read(['zorder'], num('zorder'), () => 1);
     kw.done();
-    const withAlpha = (p: Paint): Paint => (p.kind === 'solid' && alpha.kind === 'some' ? { kind: 'solid', color: { hex: p.color.hex, alpha: alpha.value } } : p);
-    const collection = { sizesPt2: sizes, faces: colorList0.map(withAlpha), edges: edgecolorsList.map(withAlpha) };
+    const faces = scatterPaints(colorList0, alpha);
+    const edges = edgecolorsList === colorList0 ? faces : scatterPaints(edgecolorsList, alpha);
+    const collection = { sizesPt2: sizes, faces, edges };
     const sc: ScatterArtist = { kind: 'scatter', ...coords, shape: marker.kind === 'some' ? marker.value : 'o', edgeWidthPt: linewidths, label: lbl, clip, collection, zorder, mappable };
     this.artists.push(sc);
     this.xaxis.request(); this.yaxis.request();
@@ -2671,12 +2674,35 @@ const isArtist = (v: unknown): v is Artist => {
   return k.kind === 'some' && typeof k.value === 'string';
 };
 
-/** A ScalarMappable state for colorbar: imshow or numeric-c scatter. */
-const mappableOf = (a: Artist): Option<Mappable> => {
-  if (a.kind === 'image') return some(a);
-  if (a.kind === 'scatter' && a.mappable.kind === 'some') return a.mappable;
-  return none;
-};
+function scatterPaints(paints: readonly Paint[], alpha: Option<number>): readonly Paint[] {
+  return paints.map((p): Paint => p.kind === 'solid' && alpha.kind === 'some'
+    ? { kind: 'solid', color: { hex: p.color.hex, alpha: alpha.value } } : p);
+}
+
+/** Colorbar._process_values expands a singular linear norm on the artist before layout.
+ * Images map at draw time. Scatter already mapped its colors, so remap the same masked values. */
+function prepareColorbarScale(a: Artist): Option<Mappable> {
+  let scale: Mappable;
+  if (a.kind === 'image') scale = a;
+  else if (a.kind === 'scatter' && a.mappable.kind === 'some') scale = a.mappable.value;
+  else return none;
+  if (scale.vmin !== scale.vmax) return some(scale);
+  if (scale.norm.kind !== 'linear') throw new RangeError('colorbar: constant nonlinear data requires distinct vmin and vmax');
+
+  const [vmin, vmax] = nonsingular(scale.vmin, scale.vmax, 0.1, 1e-15, true);
+  if (!Number.isFinite(vmin) || !Number.isFinite(vmax)) throw new RangeError('colorbar: expanded limits must be finite');
+  const norm = { ...scale.norm, vmin, vmax };
+  if (a.kind === 'scatter' && a.mappable.kind === 'some' && a.mappable.value.remap.kind === 'some') {
+    const { values, alpha } = a.mappable.value.remap.value;
+    const colors = mapPaints(requireColormap(scale.cmapName), applyNorm(norm, values, new Float64Array(values.length)));
+    const faces = scatterPaints(colors, alpha);
+    const prev = a.collection;
+    a.collection = { ...prev, faces, edges: prev.edges === prev.faces ? faces : prev.edges };
+    a.mappable.value.remap = none;
+  }
+  scale.vmin = vmin; scale.vmax = vmax; scale.norm = norm;
+  return some(scale);
+}
 
 /** Colorbar.make_axes_gridspec for a given location: nest a GridSpec in the parent's cell. */
 function makeAxesGridspec(parent: Axes, cell: SubplotSpec, opts: {
@@ -3065,21 +3091,20 @@ export class Figure {
     kw.done();
     let state: Mappable;
     if (isArtist(mappable)) {
-      const mo = mappableOf(mappable);
+      const mo = prepareColorbarScale(mappable);
       if (mo.kind === 'none') throw new Error('colorbar: mappable has no colormap state (imshow or scatter with numeric c)');
       state = mo.value;
     } else {
       let found: Option<Mappable> = none;
       for (const p of parents) {
         for (let i = p.artists.length - 1; i >= 0 && found.kind === 'none'; i--) {
-          const mo = mappableOf(p.artists[i]);
+          const mo = prepareColorbarScale(p.artists[i]);
           if (mo.kind === 'some') found = mo;
         }
       }
       if (found.kind === 'none') throw new Error('colorbar: no mappable on Axes');
       state = found.value;
     }
-    if (state.vmin === state.vmax) throw new RangeError('colorbar: constant data requires distinct vmin and vmax');
     const locDefaults = {
       right: { anchor: [0.0, 0.5] as const, panchor: [1.0, 0.5] as const },
       left: { anchor: [1.0, 0.5] as const, panchor: [0.0, 0.5] as const },
