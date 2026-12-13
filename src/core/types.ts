@@ -228,15 +228,20 @@ export type TextArtist = {
   /** Text.rotation in degrees CCW, normalized to [0, 360) (rotation_mode='default'); 0 is horizontal. */
   readonly rotation: number;
 };
+/** Colorbar._process_values may expand the artist's normalization limits. */
+export type ColorScale = { readonly cmapName: string; vmin: number; vmax: number; readonly normKind: 'linear' | 'log' };
+
 /** Scatter: a PathCollection of identical markers at (x, y), size in pt^2 (matplotlib semantics). */
 export type ScatterArtist = {
   readonly kind: 'scatter'; readonly x: Float64Array; readonly y: Float64Array;
   readonly shape: MarkerName; readonly edgeWidthPt: number; readonly label: Label; readonly clip: boolean;
-  readonly collection: ScatterCollection;
+  collection: ScatterCollection;
   /** Collection.zorder: default 1; honoured when given. */
   readonly zorder: number;
-  /** ScalarMappable state when c is a numeric array; none for solid/list colours. */
-  readonly mappable: Option<{ readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' }>;
+  /** Only a singular linear scale needs the original values again if a colorbar is added. */
+  readonly mappable: Option<ColorScale & {
+    readonly remap: Option<{ readonly values: Float64Array; readonly clip: boolean; readonly alpha: Option<number> }>;
+  }>;
 };
 /** Axes aspect: 'auto' (default) or a fixed data aspect ratio ('equal' → 1), with adjustable='box'. */
 export type Aspect = { readonly kind: 'auto' } | { readonly kind: 'equal' } | { readonly kind: 'ratio'; readonly value: number };
@@ -310,12 +315,11 @@ export type SpanArtist = {
   readonly zorder: number;
 };
 /** imshow: ScalarMappable raster over an extent in data coordinates. */
-export type ImageArtist = {
+export type ImageArtist = ColorScale & {
   readonly kind: 'image';
   /** Scalar grid, or RGB(A) packed as Float64Array length rows*cols*channels with values in 0..1. */
   readonly values: Float64Array; readonly rows: number; readonly cols: number;
   readonly channels: 1 | 3 | 4;
-  readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log';
   readonly extent: readonly [number, number, number, number];
   readonly origin: 'upper' | 'lower';
   readonly interpolation: 'nearest' | 'none' | 'antialiased' | 'auto' | 'hanning' | 'bilinear';

@@ -496,6 +496,15 @@ case("colorbar_scatter", ("scatter", [lin(20, 0, 10), lin(20, 0, 5)], {"c": lin(
 case("colorbar_imshow_tight", ("imshow", [IM], {"cmap": "viridis", "interpolation": "nearest"}), ("fig.colorbar", []), ("fig.tight_layout", []))
 case("colorbar_grid", ("$subplots", [1, 2]), ("sca", [0]), ("imshow", [IM], {"cmap": "viridis", "interpolation": "nearest"}), ("fig.colorbar", []), ("sca", [1]), ("imshow", [{"$array": [[0, 1], [1, 0]]}], {"cmap": "magma", "interpolation": "nearest"}), ("fig.colorbar", []))
 
+# A colorbar expands a singular Normalize on the artist itself. Without it, scatter still uses the first colour.
+case("colorbar_imshow_uniform", ("imshow", [{"$array": [[0, 0], [0, 0]]}], {"interpolation": "nearest"}),
+     ("fig.colorbar", []), ("fig.tight_layout", []))
+case("colorbar_imshow_uniform_vmin", ("imshow", [{"$array": [[3, 3]]}], {"vmin": 0, "interpolation": "nearest"}),
+     ("fig.colorbar", []), ("fig.tight_layout", []))
+UNIFORM_SCATTER = ("scatter", [[0, 1, 2], [1, 2, 1]], {"c": [3, 3, 3]})
+case("scatter_uniform_no_colorbar", UNIFORM_SCATTER)
+case("colorbar_scatter_uniform", UNIFORM_SCATTER, ("fig.colorbar", []), ("fig.tight_layout", []))
+
 # more imshow cases
 case("imshow_nan", ("imshow", [{"$array": [[0, 1, {"$float": "nan"}], [3, 4, 5], [6, 7, 8]]}], {"cmap": "viridis", "interpolation": "nearest"}))
 case("imshow_vmin_vmax", ("imshow", [IM], {"cmap": "viridis", "interpolation": "nearest", "vmin": 2, "vmax": 6}))
