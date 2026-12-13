@@ -333,6 +333,28 @@ test('missing endpoints and a where mask split fill runs, missing observations c
   assert.deepEqual(metadata(svg)[0].a.at(-1)?.d, []);
 });
 
+test('a nonfinite interpolated crossing breaks both fill orientations without leaking into SVG or metadata', () => {
+  for (const method of ['fill_between', 'fill_betweenx'] as const) {
+    for (const gap of [Infinity, -Infinity, NaN]) {
+      const [f, a] = subplots();
+      f.strictRendering = true;
+      const area = a[method]([0, 1, gap, 3, 4], [2, 2, -2, 2, 2], 0, { interpolate: true });
+      assert.deepEqual([...area.t], [0, 1, 3, 4]);
+      assert.equal(area.polygons.length, 2);
+      const svg = f.toSVG({ interactive: true });
+      assert.doesNotMatch(svg, /NaN|Infinity/);
+      const panel = metadata(svg)[0];
+      assert.deepEqual((method === 'fill_between' ? panel.y : panel.x).lim, [-0.1, 2.1]);
+      const paths = [...svg.matchAll(/<path d="([^"]+)" fill="#1f77b4"/g)];
+      assert.deepEqual(paths.map((m) => m[1].split('M').length - 1), [2, 1]);
+    }
+  }
+  const [, ax] = subplots();
+  const masked = ax.fill_between([0, 1, 2], [-2, 2, 2], 0, { where: [false, true, true], interpolate: true });
+  assert.equal(masked.polygons[0].x[0], 0.5);
+  assert.equal(masked.polygons[0].y[0], 0);
+});
+
 test('millisecond hover labels cross midnight into a new year', () => {
   const [f, a] = subplots();
   a.plot([-1, 0, 1].map((i) => new Date(Date.UTC(2026, 0, 1) + i)), [0, 1, 2]);

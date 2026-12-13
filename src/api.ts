@@ -15,7 +15,7 @@ import { BIN_ESTIMATORS, histTops, npSum } from './core/histogram.ts';
 import type { Whis } from './core/boxplot.ts';
 import { boxplotStats, parseWhis, reshapeBoxplotData } from './core/boxplot.ts';
 import type { FillStep } from './core/fillbetween.ts';
-import { fillPolygons } from './core/fillbetween.ts';
+import { fillDataMask, fillPolygons } from './core/fillbetween.ts';
 import type { PieWedge } from './core/pie.ts';
 import { pieLabelPos, pieWedges, pyPercentFormat, pyStrFormat } from './core/pie.ts';
 import { nonsingular } from './core/ticker.ts';
@@ -1808,7 +1808,9 @@ export class Axes {
   /**
    * fill_between(x, y1, y2 = 0, where?, interpolate?, step?, { y2, where, interpolate, step, color, facecolor|fc|facecolors,
    * edgecolor|ec|edgecolors, alpha, linewidth|lw|linewidths, linestyle|ls|linestyles|dashes, zorder, label, clip_on }) — a
-   * FillBetweenPolyCollection. `where` (booleans, one per x) fills only between x[i] and x[i + 1] where both hold, one polygon
+   * FillBetweenPolyCollection. Both fill methods exclude nonfinite samples on either curve from the fill and axis limits.
+   * An interpolated crossing with a nonfinite coordinate breaks the path.
+   * `where` (booleans, one per x) fills only between x[i] and x[i + 1] where both hold, one polygon
    * per run; `interpolate` ends each run where y1 − y2 crosses 0 rather than at the last x; `step` ('pre' | 'post' | 'mid')
    * fills under a step(…, where=step) line. As on a Collection, `color` sets face and edge, and of color, facecolor and
    * edgecolor the later keyword wins; edgecolor 'face' is the face colour; a linestyle dashes the edge (scaled by the
@@ -1843,9 +1845,7 @@ export class Axes {
     const f1 = typeof f1Raw === 'number' ? new Float64Array(n).fill(f1Raw) : fAxis.convert(unwrap(parseSeries(f1Raw, `${fDir}1`)));
     const f2 = typeof f2Raw === 'number' ? new Float64Array(n).fill(f2Raw) : fAxis.convert(unwrap(parseSeries(f2Raw, `${fDir}2`)));
     if (f1.length !== n || f2.length !== n) throw new RangeError(`${fn}: ${tDir}, ${fDir}1 and ${fDir}2 must have the same length, got ${n}, ${f1.length}, ${f2.length}`);
-    // _get_data_mask: np.asarray(where, dtype=bool), the same size as t
-    const requested = whereRaw.kind === 'none' ? Array.from({ length: n }, () => true) : parseWhere(whereRaw.value, n, fn, tDir);
-    const where = requested.map((on, i) => on && Number.isFinite(t[i]) && Number.isFinite(f1[i]) && Number.isFinite(f2[i]));
+    const where = fillDataMask(t, f1, f2, whereRaw.kind === 'none' ? none : some(parseWhere(whereRaw.value, n, fn, tDir)));
     const optPaint = (v: unknown): Result<Option<Paint>> => { const p = this.paint(v); return p.ok ? ok(some(p.value)) : err(p.error); };
     const color = kw.read(['color'], optPaint, (): Option<Paint> => none);
     const facecolor = kw.read(['facecolor', 'fc', 'facecolors'], optPaint, (): Option<Paint> => none);
