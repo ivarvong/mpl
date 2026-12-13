@@ -15,7 +15,7 @@ import { BIN_ESTIMATORS, histTops, npSum } from './core/histogram.ts';
 import type { Whis } from './core/boxplot.ts';
 import { boxplotStats, parseWhis, reshapeBoxplotData } from './core/boxplot.ts';
 import type { FillStep } from './core/fillbetween.ts';
-import { fillPolygons } from './core/fillbetween.ts';
+import { fillDataMask, fillPolygons } from './core/fillbetween.ts';
 import type { PieWedge } from './core/pie.ts';
 import { pieLabelPos, pieWedges, pyPercentFormat, pyStrFormat } from './core/pie.ts';
 import { scaleOf } from './core/ticks.ts';
@@ -1829,8 +1829,7 @@ export class Axes {
     const f1 = typeof f1Raw === 'number' ? new Float64Array(n).fill(f1Raw) : fAxis.convert(unwrap(parseSeries(f1Raw, `${fDir}1`)));
     const f2 = typeof f2Raw === 'number' ? new Float64Array(n).fill(f2Raw) : fAxis.convert(unwrap(parseSeries(f2Raw, `${fDir}2`)));
     if (f1.length !== n || f2.length !== n) throw new RangeError(`${fn}: ${tDir}, ${fDir}1 and ${fDir}2 must have the same length, got ${n}, ${f1.length}, ${f2.length}`);
-    // _get_data_mask: np.asarray(where, dtype=bool), the same size as t
-    const where: readonly boolean[] = whereRaw.kind === 'none' ? Array.from({ length: n }, () => true) : parseWhere(whereRaw.value, n, fn, tDir);
+    const where = fillDataMask(t, f1, f2, whereRaw.kind === 'none' ? none : some(parseWhere(whereRaw.value, n, fn, tDir)));
     const optPaint = (v: unknown): Result<Option<Paint>> => { const p = this.paint(v); return p.ok ? ok(some(p.value)) : err(p.error); };
     const color = kw.read(['color'], optPaint, (): Option<Paint> => none);
     const facecolor = kw.read(['facecolor', 'fc', 'facecolors'], optPaint, (): Option<Paint> => none);

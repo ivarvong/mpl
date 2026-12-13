@@ -332,18 +332,27 @@ export function drawFill(a: FillArtist, f: Frame, theme: Theme, k: number, clip:
     const m = X.length;
     const ptsX = new Float64Array(m), ptsY = new Float64Array(m);
     for (let i = 0; i < m; i++) { ptsX[i] = X[i] * f.ax + f.cx; ptsY[i] = Y[i] * nay + ty0; }
-    let rectilinear = m + 1 <= 1024;
-    for (let i = 1; i < m && rectilinear; i++) rectilinear = Math.abs(ptsX[i] - ptsX[i - 1]) < 1e-4 || Math.abs(ptsY[i] - ptsY[i - 1]) < 1e-4;
+    const rectilinear = m + 1 <= 1024 && isRectilinear(ptsX, ptsY);
     const fix = (v: number): number => (!f.snap ? v : rectilinear ? Math.floor(v + 0.5) + off : asMarker ? v + 0.5 : v);
-    const segs: Seg[] = Array.from(ptsX, (x, i): Seg => [i === 0 ? 'M' : 'L', fix(x), fix(ptsY[i])]);
-    segs.push(['Z']);
+    // PathNanRemover: a nonfinite interpolated crossing breaks the path. CLOSEPOLY then draws back
+    // to the original start (if finite), not to the start of the last subpath.
+    const segs: Seg[] = [];
+    let move = true;
+    for (let i = 0; i < m; i++) {
+      if (!Number.isFinite(ptsX[i]) || !Number.isFinite(ptsY[i])) { move = true; continue; }
+      segs.push([move ? 'M' : 'L', fix(ptsX[i]), fix(ptsY[i])]);
+      move = false;
+    }
+    const broken = segs.length !== m;
+    if (!broken) segs.push(['Z']);
+    else if (Number.isFinite(ptsX[0]) && Number.isFinite(ptsY[0])) segs.push(['L', fix(ptsX[0]), fix(ptsY[0])]);
     nodes.push(asMarker
       ? { kind: 'markers', shape: segs, xs: Float64Array.of(0), ys: Float64Array.of(f.Hg), ink: ink.value }
       : { kind: 'path', segs, ink: ink.value, antialiased: true });
     // the legend's 'best' obstacles: each polygon's path, closed (PolyCollection paths end on their first vertex)
     const xs = new Float64Array(m + 1), up = new Float64Array(m + 1);
     for (let i = 0; i <= m; i++) { const q = i % m; xs[i] = X[q] * f.ax + f.cx; up[i] = Y[q] * f.ay + f.cy; }
-    lines.push({ xs, ys: up });
+    lines.push(broken ? finitePairs(xs, up) : { xs, ys: up });
   }
   return { nodes: [{ kind: 'group', clip, nodes, tag: '' }], lines, boxes: [], points: [], paths: [], handle };
 }

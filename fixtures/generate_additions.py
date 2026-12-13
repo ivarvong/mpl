@@ -1162,6 +1162,20 @@ case("fill_betweenx_basic", ("plot", [WY1, WX], {"color": "k", "lw": 1}),
 case("fill_betweenx_dates", ("fill_betweenx", [dates("2025-01-06", 9, (7, "D")), [120, 120, 135, 150, 150, 149, 170, 171, 190], 100], {"step": "pre", "alpha": 0.35}),
      ("set_xlabel", ["KiB"]))
 
+# Nonfinite samples split the fill and do not contribute to the data limits, even inside a true run of where.
+case("fill_between_nan_gap", ("fill_between", [[0, 1, 2, 3, 4], [5, 5, NAN, 5, 5], 0]))
+case("fill_between_inf_x", ("fill_between", [[0, 1, {"$float": "inf"}, 3, 4], [2, 3, 100, 4, 2], 0]))
+case("fill_between_inf_y2", ("fill_between", [[0, 1, 2, 3, 4], [3, 4, 5, 4, 3], [0, 1, {"$float": "-inf"}, 1, 0]]))
+case("fill_between_nan_where", ("fill_between", [[0, 1, 2, 3, 4, 5], [5, 2, NAN, 2, 5, 3], 0],
+     {"where": [True, True, True, True, True, False]}))
+# A masked curve stops interpolation at its valid neighbour. A nonfinite crossing breaks the path.
+case("fill_between_interpolate_gaps", ("$subplots", [1, 2]),
+     ("fill_between", [[0, 1, 2, 3, 4], [-2, -2, NAN, 2, 2], 0], {"interpolate": True}),
+     ("sca", [1]), ("fill_between", [[0, 1, {"$float": "inf"}, 3, 4], [2, 2, -2, 2, 2], 0], {"interpolate": True}))
+case("fill_betweenx_gap_interpolate", ("fill_betweenx", [[0, 1, 2, 3, 4, 5, {"$float": "inf"}],
+     [-2, 2, 2, 2, 2, 2, 2], [0, 0, 0, {"$float": "-inf"}, 0, 0, 0]],
+     {"where": [False, True, True, True, True, True, True], "step": "mid", "interpolate": True}))
+
 # Letterlike Symbols (U+2100-U+214F) in every DejaVu face, as far as each maps them, and Inter's Letterlike and Mathematical Operators:
 # with font.family ['Inter', 'DejaVu Sans'] ℃ ™ ∑ ∫ ∂ draw from Inter and ℝ ℕ ℤ (which Inter lacks) from DejaVu Sans
 LETTERLIKE = "ℝ ℕ ℤ ℚ ℂ ℍ ℙ ℏ ℓ ℘ ℑ ℜ ℵ ℃ ℉ № ™ \u2126 \u212a \u212b ℮ ⅋"  # Ω K Å as the Letterlike code points, not Greek/Latin

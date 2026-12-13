@@ -8,6 +8,13 @@ import { stepped } from './steps.ts';
 export type FillStep = 'pre' | 'post' | 'mid';
 export type FillPolygon = { readonly x: Float64Array; readonly y: Float64Array };
 
+const finiteSample = (t: number, f1: number, f2: number): boolean => Number.isFinite(t) && Number.isFinite(f1) && Number.isFinite(f2);
+
+/** _get_data_mask: intersect `where` with the unmasked samples for both data limits and polygons. */
+export function fillDataMask(t: Float64Array, f1: Float64Array, f2: Float64Array, where: Option<readonly boolean[]>): readonly boolean[] {
+  return Array.from({ length: t.length }, (_, i) => (where.kind === 'none' || where.value[i]) && finiteSample(t[i], f1[i], f2[i]));
+}
+
 /** cbook.contiguous_regions: [start, end) index pairs of the runs of true in `mask`. */
 export function contiguousRegions(mask: readonly boolean[]): readonly (readonly [number, number])[] {
   const out: [number, number][] = [];
@@ -48,9 +55,14 @@ const order = (v: readonly number[]): readonly number[] => (v.length === 2 && v[
 function crossing(t: Float64Array, f1: Float64Array, f2: Float64Array, idx: number): readonly [number, number] {
   const im1 = Math.max(idx - 1, 0);
   const ts: number[] = [], diff: number[] = [], f1s: number[] = [];
-  for (let i = im1; i <= idx && i < t.length; i++) { ts.push(t[i]); diff.push(f1[i] - f2[i]); f1s.push(f1[i]); }
+  for (let i = im1; i <= idx && i < t.length; i++) {
+    // Only a masked difference ends the curve at its valid neighbour. A masked t can give a nonfinite crossing.
+    if (!Number.isFinite(f1[i]) || !Number.isFinite(f2[i])) continue;
+    ts.push(t[i]); diff.push(f1[i] - f2[i]); f1s.push(f1[i]);
+  }
   const o1 = order(diff);
   const rootT = npInterp(0, o1.map((i) => diff[i]), o1.map((i) => ts[i]));
+  if (!Number.isFinite(rootT)) return [NaN, NaN];   // path break, not a segment to snap or draw
   const o2 = order(ts);
   return [rootT, npInterp(rootT, o2.map((i) => ts[i]), o2.map((i) => f1s[i]))];
 }
