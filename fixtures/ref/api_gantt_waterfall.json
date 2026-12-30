@@ -369,5 +369,110 @@
     "offset": ""
    }
   }
+ ],
+ "figaxes": [
+  {
+   "xlim": [
+    0.0,
+    10.5
+   ],
+   "ylim": [
+    6.6,
+    -0.6
+   ],
+   "xticks": [
+    0.0,
+    2.0,
+    4.0,
+    6.0,
+    8.0,
+    10.0,
+    12.0
+   ],
+   "yticks": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0
+   ],
+   "xticklabels": [
+    "0",
+    "2",
+    "4",
+    "6",
+    "8",
+    "10",
+    "12"
+   ],
+   "yticklabels": [
+    "Discovery",
+    "  Interviews",
+    "  Synthesis",
+    "Build",
+    "  API",
+    "  UI",
+    "Launch"
+   ],
+   "xoffset": "",
+   "yoffset": "",
+   "legend": null,
+   "x": {
+    "lim": [
+     0.0,
+     10.5
+    ],
+    "ticks": [
+     0.0,
+     2.0,
+     4.0,
+     6.0,
+     8.0,
+     10.0,
+     12.0
+    ],
+    "labels": [
+     "0",
+     "2",
+     "4",
+     "6",
+     "8",
+     "10",
+     "12"
+    ],
+    "minor": [],
+    "minorlabels": [],
+    "offset": ""
+   },
+   "y": {
+    "lim": [
+     6.6,
+     -0.6
+    ],
+    "ticks": [
+     0.0,
+     1.0,
+     2.0,
+     3.0,
+     4.0,
+     5.0,
+     6.0
+    ],
+    "labels": [
+     "Discovery",
+     "  Interviews",
+     "  Synthesis",
+     "Build",
+     "  API",
+     "  UI",
+     "Launch"
+    ],
+    "minor": [],
+    "minorlabels": [],
+    "offset": ""
+   }
+  }
  ]
 }
