@@ -76,7 +76,7 @@ Set `fig.strictRendering = true` to reject those diagnostics and non-finite outp
 
 The default interactive sidecar samples large series. For every visible observation, register `fullSidecar` from `mpl/annotate` in place of `sidecar`. Account for proportional memory use and disclosure of the embedded data. Numeric metadata retains full precision. Tooltip text is formatted for display.
 
-A colorbar requires distinct bounds. Give constant inputs an explicit valid range. Boxplot whiskers accept a nonnegative multiplier or two ordered percentiles from 0 through 100.
+Attaching a colorbar expands equal linear limits on both the artist and the bar by 10% of the absolute value on each side (−0.1 to 0.1 at zero). A constant logarithmic input requires explicit, distinct positive bounds. Boxplot whiskers accept a nonnegative multiplier or two ordered percentiles from 0 through 100.
 
 ### `Figure.add_subplot()`
 
@@ -328,7 +328,7 @@ Keyword arguments (unknown keys throw): `height`, `left`, `align`, `color | face
 
 ### `Axes.fill_between(xRaw, y1Raw, ...rest)`
 
-fill_between(x, y1, y2 = 0, where?, interpolate?, step?, { y2, where, interpolate, step, color, facecolor|fc|facecolors, edgecolor|ec|edgecolors, alpha, linewidth|lw|linewidths, linestyle|ls|linestyles|dashes, zorder, label, clip_on }) — a FillBetweenPolyCollection. `where` (booleans, one per x) fills only between x[i] and x[i + 1] where both hold, one polygon per run; `interpolate` ends each run where y1 − y2 crosses 0 rather than at the last x; `step` ('pre' | 'post' | 'mid') fills under a step(…, where=step) line. As on a Collection, `color` sets face and edge, and of color, facecolor and edgecolor the later keyword wins; edgecolor 'face' is the face colour; a linestyle dashes the edge (scaled by the linewidth; 'none' leaves it undashed); zorder defaults to 1. The positionals follow matplotlib's order; one given both ways is a TypeError, a `where` of the wrong length an Error (matplotlib's ValueError).
+fill_between(x, y1, y2 = 0, where?, interpolate?, step?, { y2, where, interpolate, step, color, facecolor|fc|facecolors, edgecolor|ec|edgecolors, alpha, linewidth|lw|linewidths, linestyle|ls|linestyles|dashes, zorder, label, clip_on }) — a FillBetweenPolyCollection. Both fill methods exclude nonfinite samples on either curve from the fill and axis limits. An interpolated crossing with a nonfinite coordinate breaks the path. `where` (booleans, one per x) fills only between x[i] and x[i + 1] where both hold, one polygon per run; `interpolate` ends each run where y1 − y2 crosses 0 rather than at the last x; `step` ('pre' | 'post' | 'mid') fills under a step(…, where=step) line. As on a Collection, `color` sets face and edge, and of color, facecolor and edgecolor the later keyword wins; edgecolor 'face' is the face colour; a linestyle dashes the edge (scaled by the linewidth; 'none' leaves it undashed); zorder defaults to 1. The positionals follow matplotlib's order; one given both ways is a TypeError, a `where` of the wrong length an Error (matplotlib's ValueError).
 
 Keyword arguments (unknown keys throw): `y2`, `where`, `interpolate`, `step`, `color`, `facecolor | fc | facecolors`, `edgecolor | ec | edgecolors`, `alpha`, `linewidth | lw | linewidths`, `linestyle | ls | linestyles | dashes`, `zorder`, `label`, `clip_on | clipon | clip`
 
