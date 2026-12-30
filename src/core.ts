@@ -14,7 +14,7 @@ export { encodePNG, encodePNGSync, pngStream, pngStreamSync, TOK_BLOCK, PNG_SYNC
 export type { PngOptions, PngSyncOptions } from './render/png.ts';
 export { iolistToStream, iolistToString } from './render/iolist.ts';
 export { renderTree, Tracer, tracer } from './trace.ts';
-export { FACE_LOADS, FontNotLoadedError, registerFonts, registeredFonts } from './core/fonts.ts';
+export { FACE_LOADS, FontNotLoadedError, registerFonts, registeredFonts, setGlyphWarningSink } from './core/fonts.ts';
 export { FACE_CATALOG } from './core/fontcodec.ts';
 export { ARROW_STYLES, UnsupportedArrowStyleError } from './core/arrow.ts';
 export type { BakedFace, FaceId } from './core/fontcodec.ts';

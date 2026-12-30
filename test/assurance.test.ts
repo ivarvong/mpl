@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
-import { encodePNGSync, none, pngStreamSync, registerSidecar, subplots, twoSlopeNorm, Tracer } from '../src/index.ts';
+import { encodePNGSync, none, pngStreamSync, registerSidecar, setGlyphWarningSink, subplots, twoSlopeNorm, Tracer } from '../src/index.ts';
 import { fullSidecar, MAX_POINTS, sidecar } from '../src/annotate.ts';
 import { dataToPixel, formatValue, parseSidecar, pixelToData, tickLabelAt } from '../src/interactive/client.ts';
 import { boxplotStatsOne, percentileLinear } from '../src/core/boxplot.ts';
@@ -169,6 +169,30 @@ test('only ordered, bounded whisker percentiles or finite non-negative multiplie
   assert.throws(() => boxplotStatsOne(Float64Array.of(), { kind: 'percentiles', lo: 100, hi: 0 }, true, none), RangeError);
   const b = boxplotStatsOne(Float64Array.of(-7, 1, 1, 2, 20), { kind: 'percentiles', lo: 0, hi: 100 }, false, none);
   assert.deepEqual([b.whislo, b.whishi, b.fliers.length], [-7, 20, 0]);
+});
+
+test('transient glyph diagnostics never enter the shared warning sink', () => {
+  const warnings: string[] = [];
+  const saved = setGlyphWarningSink((m) => { warnings.push(m); });
+  try {
+    const [first, axis] = subplots();
+    axis.set_title('Missing \u{10ffff}');
+    first.toSVG();
+    assert.equal(warnings.length, 1);
+    const restore = setGlyphWarningSink(false);
+    for (let i = 0; i < 2; i++) {
+      const [figure, ax] = subplots();
+      ax.set_title('Private \u{10fffe}');
+      figure.toSVG();
+      assert.ok(figure.diagnostics.some((d) => d.kind === 'missing-glyph' && d.codepoint === 0x10fffe));
+    }
+    assert.equal(warnings.length, 1);
+    assert.equal(setGlyphWarningSink(restore), false);
+    const [next, repeated] = subplots();
+    repeated.set_title('Missing \u{10ffff}');
+    next.toSVG();
+    assert.equal(warnings.length, 2);
+  } finally { setGlyphWarningSink(saved); }
 });
 
 test('warm and cached renders retain diagnostics and strict policy refuses delivery', () => {

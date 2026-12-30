@@ -16,6 +16,8 @@ const image = figure.toPNGSync();
 
 Strict rendering rejects reported diagnostics, including label mismatch, missing glyphs and invalid geometry. It cannot infer units, time scales, the intended coordinate system, or a scientific tolerance from the array. Validate those at ingestion and preserve original observations independently. Supply finite numeric values or explicitly supported missing values. Keep measurement precision separate from tick formatting. If a report cannot be produced, surface the failure and identify any previous revision that is still displayed.
 
+A service handling transient inputs should call `setGlyphWarningSink(false)` from `mpl/core` once at startup. This clears the process-wide list of missing characters and prevents new entries or glyph warning logs. Inspect `figure.diagnostics` within each render. Do not toggle shared settings between concurrent requests or log measurements.
+
 For an interactive report that needs every source point, register `fullSidecar` from `mpl/annotate` with `registerSidecar` at application initialization. The default client can sample large series. Both forms can disclose underlying measurements. Only deliver them to authorized readers. Bound the data size and test the supported browser, keyboard interaction and accessible equivalent. For independent rendering requests use separate figures and trace contexts. Check exporter failures and drops via `exportStats()`. Retrying a partial external write requires deduplication at the consumer.
 
 ## Evidence for each release
