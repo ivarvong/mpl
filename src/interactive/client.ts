@@ -29,14 +29,15 @@ export type Format = (v: number, axis: AxisInfo, which: 'x' | 'y', exact: boolea
 // ---------------------------------------------------------------- sidecar parsing (no casts: parse, don't assert)
 type Obj = Readonly<Record<string, unknown>>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && !!v && !Array.isArray(v);
-const field = (o: unknown, k: string): unknown => (isObj(o) && Object.hasOwn(o, k) ? o[k] : 0);
-const nums = (v: unknown): number[] => (Array.isArray(v) ? v.filter((n): n is number => typeof n === 'number') : []);
+const field = (o: unknown, k: string, d = 0): unknown => (isObj(o) && Object.hasOwn(o, k) ? o[k] : d);
+const list = (v: unknown): unknown[] => Array.isArray(v) ? v : [];
+const nums = (v: unknown): number[] => list(v).filter((n): n is number => typeof n === 'number');
 const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d);
 const num = (v: unknown, d: number): number => (typeof v === 'number' ? v : d);
 
 /** A sidecar axis' fixed tick labels: [loc, text] pairs. Bad rows are dropped. */
 const tickLabels = (v: unknown): readonly (readonly [number, string])[] =>
-  (Array.isArray(v) ? v.flatMap((r): (readonly [number, string])[] => (Array.isArray(r) && typeof r[0] === 'number' && typeof r[1] === 'string' ? [[r[0], r[1]]] : [])) : []);
+  list(v).flatMap((r): (readonly [number, string])[] => (Array.isArray(r) && typeof r[0] === 'number' && typeof r[1] === 'string' ? [[r[0], r[1]]] : []));
 /** Choose only a unique, roundoff-close tick, never a nearby value on a large-offset axis. */
 export function tickLabelAt(tk: readonly (readonly [number, string])[], v: number): string {
   let best = Infinity, second = Infinity, label = '';
@@ -49,24 +50,25 @@ export function tickLabelAt(tk: readonly (readonly [number, string])[], v: numbe
 }
 
 function axisOf(o: unknown, px: number): AxisInfo {
-  const lim = nums(field(o, 'lim')), b = field(o, field(o, 's') === 'twoslope' ? 'mid' : 'b'), names = field(o, 'names'), g = field(o, 'g');
-  return { s: str(field(o, 's'), 'linear'), lim: [lim[0] || 0, lim.length > 1 ? lim[1] : 1], b: typeof b === 'number' ? b : 10,
-           names: Array.isArray(names) ? names.map((n) => String(n)) : [], px, g: typeof g === 'number' && Object.hasOwn(Object(o), 'g') ? g : -1, t: str(field(o, 't')), step: 0, fixed: Array.isArray(field(o, 'tk')), tk: tickLabels(field(o, 'tk')) };
+  const [lo = 0, hi = 1] = nums(field(o, 'lim')), s = str(field(o, 's'), 'linear'), tk = field(o, 'tk');
+  return {
+    s, lim: [lo, hi], b: num(field(o, s === 'twoslope' ? 'mid' : 'b', 10), 10),
+    names: list(field(o, 'names')).map(String), px, g: num(field(o, 'g', -1), -1), t: str(field(o, 't')),
+    step: 0, fixed: Array.isArray(tk), tk: tickLabels(tk),
+  };
 }
 
 /** The sidecar JSON of one Axes, parsed. Throws on text that is not JSON. */
 export function parseSidecar(text: string): AxesInfo {
   const j: unknown = JSON.parse(text);
-  const bx = nums(field(j, 'box'));
-  const box: [number, number, number, number] = [bx[0] || 0, bx[1] || 0, bx[2] || 0, bx[3] || 0];
-  const arts = field(j, 'a'), lg = field(j, 'lg');
+  const [left = 0, top = 0, right = 0, bottom = 0] = nums(field(j, 'box'));
   return {
-    box, x: axisOf(field(j, 'x'), box[2] - box[0]), y: axisOf(field(j, 'y'), box[3] - box[1]), cb: field(j, 'cb') === 1,
-    a: (Array.isArray(arts) ? arts : []).map((o: unknown, i): ArtistInfo => ({
+    box: [left, top, right, bottom], x: axisOf(field(j, 'x'), right - left), y: axisOf(field(j, 'y'), bottom - top), cb: field(j, 'cb') === 1,
+    a: list(field(j, 'a')).map((o: unknown, i): ArtistInfo => ({
       i, n: num(field(o, 'n'), 0), k: str(field(o, 'k')), l: str(field(o, 'l')), c: str(field(o, 'c'), 'currentColor'), s: str(field(o, 's'), 'xy'), ds: str(field(o, 'ds')),
       d: nums(field(o, 'd')), p: nums(field(o, 'p')), b: nums(field(o, 'b')), r: num(field(o, 'r'), 0),
     })),
-    lg: (Array.isArray(lg) ? lg : []).map(nums).filter((e) => e.length === 5), ti: str(field(j, 'ti')),
+    lg: list(field(j, 'lg')).map(nums).filter((e) => e.length === 5), ti: str(field(j, 'ti')),
   };
 }
 
@@ -79,25 +81,24 @@ const inv = (a: AxisInfo, v: number): number => a.s === 'twoslope'
   ? a.b + v * (v < 0 ? a.b - a.lim[0] : a.lim[1] - a.b)
   : a.s === 'log' ? a.b ** v : v;
 
+const bounds = (a: AxisInfo): number[] => a.lim.map((v) => fwd(a, v));
+
 /** A pixel (SVG user units, y down) to data on one axis of an Axes. */
 export function pixelToData(ax: AxesInfo, which: 'x' | 'y', p: number): number {
-  const a = which === 'x' ? ax.x : ax.y;
-  const t = which === 'x' ? (p - ax.box[0]) / (ax.box[2] - ax.box[0]) : (ax.box[3] - p) / (ax.box[3] - ax.box[1]);
-  const v0 = fwd(a, a.lim[0]), v1 = fwd(a, a.lim[1]);
+  const a = ax[which], t = which === 'x' ? (p - ax.box[0]) / a.px : (ax.box[3] - p) / a.px;
+  const [v0, v1] = bounds(a);
   return inv(a, v0 + t * (v1 - v0));
 }
 /** Data to a pixel (SVG user units, y down) on one axis of an Axes. */
 export function dataToPixel(ax: AxesInfo, which: 'x' | 'y', v: number): number {
-  const a = which === 'x' ? ax.x : ax.y;
-  const v0 = fwd(a, a.lim[0]), v1 = fwd(a, a.lim[1]), t = (fwd(a, v) - v0) / (v1 - v0);
-  return which === 'x' ? ax.box[0] + t * (ax.box[2] - ax.box[0]) : ax.box[3] - t * (ax.box[3] - ax.box[1]);
+  const a = ax[which];
+  const [v0, v1] = bounds(a), t = (fwd(a, v) - v0) / (v1 - v0);
+  return which === 'x' ? ax.box[0] + t * a.px : ax.box[3] - t * a.px;
 }
 
 // ---------------------------------------------------------------- formatting
 const trim = (s: string): string => (/^-0\.?0*$/.test(s) ? s.slice(1) : s);
 const clip0 = (s: string): string => trim(s.includes('.') ? s.replace(/\.?0+$/, '') : s);
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const p2 = (n: number): string => String(n).padStart(2, '0');
 const SEC = 1 / 86400, MIN = 1 / 1440;
 
 /** A date at resolution `r` days: "2026", "Nov 2026", "Nov 5", "Nov 5, 08:40", "Nov 5, 08:40:05", "Nov 5, 08:40:05.25".
@@ -105,16 +106,15 @@ const SEC = 1 / 86400, MIN = 1 / 1440;
 function formatDate(v: number, a: AxisInfo, r: number): string {
   const digits = r >= SEC ? 0 : r >= SEC / 10 ? 1 : r >= SEC / 100 ? 2 : 3;
   const unit = r >= 1 ? 1 : r >= MIN ? MIN : r >= SEC ? SEC : SEC / 10 ** digits;
-  const d = new Date(Math.round(Math.round(v / unit) * unit * 864e5)), y = d.getUTCFullYear(), mon = MONTHS[d.getUTCMonth()];
-  if (r >= 360) return String(y);
+  const d = new Date(Math.round(Math.round(v / unit) * unit * 864e5)), y = d.getUTCFullYear();
+  if (!Number.isFinite(y) || r >= 360) return String(y);
+  const mon = d.toUTCString().slice(8, 11); // RFC 7231 always uses an English three-letter month.
   if (r >= 28) return `${mon} ${y}`;
   const crosses = new Date(a.lim[0] * 864e5).getUTCFullYear() !== new Date(a.lim[1] * 864e5).getUTCFullYear();
   const day = `${mon} ${d.getUTCDate()}${crosses ? `, ${y}` : ''}`;
   if (r >= 1) return day;
-  const hm = `${day}, ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
-  if (r >= MIN) return hm;
-  const sec = `${hm}:${p2(d.getUTCSeconds())}`;
-  return digits === 0 ? sec : `${sec}.${String(d.getUTCMilliseconds()).padStart(3, '0').slice(0, digits)}`;
+  const length = r >= MIN ? 5 : digits === 0 ? 8 : 9 + digits;
+  return day + ', ' + d.toISOString().split('T')[1].slice(0, length);
 }
 
 /**
@@ -129,29 +129,26 @@ export function formatValue(v: number, a: AxisInfo, _which: 'x' | 'y', exact: bo
   if (a.s === 'cat') { const n = a.names[Math.round(v)]; if (typeof n === 'string' && (exact || Math.abs(v - Math.round(v)) < 0.5)) return n; }
   if ((v !== 0 && Math.abs(v) < 1e-10) || (exact && Math.abs(v) >= 1e9)) return String(v);
   if (a.s === 'log') return Math.abs(v) >= 100 ? String(Math.round(v)) : String(Number(v.toPrecision(3)));
-  const axis = Math.ceil(-Math.log10(res));
-  if (!exact) return trim(v.toFixed(Math.min(12, Math.max(0, axis))));
-  return clip0(v.toFixed(Math.min(12, Math.max(0, axis, v === 0 ? 0 : 2 - Math.floor(Math.log10(Math.abs(v)))))));
+  const digits = Math.max(-Math.floor(Math.log10(res)), exact && v !== 0 ? 2 - Math.floor(Math.log10(Math.abs(v))) : 0);
+  const text = v.toFixed(clamp(0, 12, digits));
+  return exact ? clip0(text) : trim(text);
 }
 
 const steps = new WeakMap<ArtistInfo, number>();
 // Infer date display resolution from exact UTC milliseconds across the retained samples.
 function dateStep(art: ArtistInfo, o: number): number {
   const memo = steps.get(art);
-  if (typeof memo === 'number') return memo;
+  if (memo) return memo;
   const dates = art.d.filter((_, i) => i % 2 === o).map((v) => new Date(Math.round(v * 864e5)));
   const on = (ms: number): boolean => dates.every((d) => d.getTime() % ms === 0);
-  let r = SEC / 1000;
-  if (on(864e5)) r = dates.length > 1 && dates.every((d) => d.getUTCDate() === 1) ? (dates.every((d) => d.getUTCMonth() === 0) ? 365 : 30) : 1;
-  else if (on(60000)) r = MIN;
-  else if (on(1000)) r = SEC;
-  else if (on(100)) r = SEC / 10;
-  else if (on(10)) r = SEC / 100;
+  const r = on(864e5)
+    ? dates.length > 1 && dates.every((d) => d.getUTCDate() === 1) ? (dates.every((d) => d.getUTCMonth() === 0) ? 365 : 30) : 1
+    : ([60000, 1000, 100, 10].find(on) || 1) / 864e5;
   steps.set(art, r);
   return r;
 }
 
-const UNIT = /^(%|‰|°[CF]|[nµu]?s|ms|sec|min|hrs?|h|[kKMGTP]?i?[Bb]|bytes?|bps|[kMG]?Hz|[kM]?[WV]|[mck]?m|k?g|rps|qps)$/;
+const UNIT = /^(%|‰|°[CF]|[nµu]?s|ms|sec|min|hrs?|h|[kKMGTP]?i?[Bb]|bytes?|bps|[kMG]?Hz|[kM]?[WV]|[mck]?m|ft|in|mi|yd|kt|mph|[kh]?Pa|inHg|psi|k?g|rps|qps)$/;
 const RATE = /^[^\s/]+ ?\/ ?[^\s/]+$/;
 /** An axis label read for units. `plain`: appended to values as is ("ms", from "ms", "latency (ms)" or "Latency [ms]");
  *  `muted`: a rate that reads as a phrase ("requests / s"), shown quietly; `name`: the label without its unit ("latency"). */
@@ -194,27 +191,34 @@ export function nearest(arts: readonly ArtistInfo[], px: number, py: number, off
 const NS = 'http://www.w3.org/2000/svg';
 const CSS = `[data-mpl-axes] [data-artist]{transition:none}
 @media (prefers-reduced-motion:no-preference){[data-mpl-axes] [data-artist]{transition:opacity .12s}}
-.mpl-dim{opacity:var(--mpl-dim-opacity,.5)}.mpl-off{display:none}
+.mpl-dim{opacity:var(--mpl-dim-opacity,.5)}.mpl-off,.mpl-tip[hidden]{display:none}
 .mpl-cross line,.mpl-ghost line{stroke:var(--mpl-crosshair,currentColor);stroke-opacity:var(--mpl-crosshair-opacity,.45);stroke-dasharray:3 3}
 .mpl-cross line,.mpl-ghost *,.mpl-dot,.mpl-lg,.mpl-kb{vector-effect:non-scaling-stroke}
-.mpl-ghost circle{fill:var(--mpl-dot-fill,Canvas);stroke-width:1.5}
-.mpl-dot{fill:var(--mpl-dot-fill,Canvas);stroke:var(--mpl-dot,currentColor);stroke-width:2}
+.mpl-ghost circle,.mpl-dot{fill:var(--mpl-dot-fill,Canvas);stroke-width:1.5}
+.mpl-dot{stroke:var(--mpl-dot,currentColor);stroke-width:2}
 .mpl-lg,.mpl-kb{fill:transparent;outline:none}.mpl-lg{cursor:pointer}
 .mpl-lg.mpl-lg-off{fill:var(--mpl-legend-off,Canvas);fill-opacity:var(--mpl-legend-off-opacity,.7)}
 .mpl-lg:focus-visible,.mpl-kb:focus-visible{stroke:var(--mpl-focus,Highlight);stroke-width:2}
 .mpl-tip{position:fixed;z-index:2147483647;pointer-events:none;box-sizing:border-box;width:max-content;max-width:min(var(--mpl-tip-max-width,100vw),var(--mpl-tip-room,100vw));overflow-wrap:anywhere;font:var(--mpl-tip-font,12px/1.4 system-ui,sans-serif);font-variant-numeric:tabular-nums;background:var(--mpl-tip-bg,Canvas);color:var(--mpl-tip-fg,CanvasText);border:1px solid var(--mpl-tip-border,GrayText);border-radius:var(--mpl-tip-radius,4px);padding:var(--mpl-tip-padding,4px 8px);box-shadow:var(--mpl-tip-shadow,0 2px 8px rgb(0 0 0/.18))}
 .mpl-tip-compact{font-size:var(--mpl-tip-compact-size,11px);line-height:1.3;padding:var(--mpl-tip-compact-padding,3px 6px)}
-.mpl-tip[hidden]{display:none}.mpl-tip b{font-weight:600;margin-right:.5em}.mpl-tip i{display:inline-block;width:.7em;height:.7em;border-radius:2px;margin-right:.4em}.mpl-tip small{display:block;font-size:var(--mpl-tip-small-size,smaller);opacity:.7}.mpl-tip u{text-decoration:none;opacity:.7}`;
+.mpl-tip b{font-weight:600;margin-right:.5em}.mpl-tip i{display:inline-block;width:.7em;height:.7em;border-radius:2px;margin-right:.4em}.mpl-tip small{display:block;font-size:var(--mpl-tip-small-size,smaller);opacity:.7}.mpl-tip u,.mpl-tip-r:not(.mpl-tip-active){text-decoration:none;opacity:.7}.mpl-tip-h{margin-top:.3em}`;
 
-const el = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Readonly<Record<string, string | number>>): SVGElementTagNameMap[K] => {
+const attrs = (e: Element, values: Readonly<Record<string, string | number>>): void => {
+  for (const [k, v] of Object.entries(values)) e.setAttribute(k, String(v));
+};
+// Match the exact retained coordinate in data space, including samples drawn at the same pixel.
+const sampleAt = (s: ArtistInfo, v: number, axis: number): number => s.d.findIndex((d, i) => d === v && i % 2 === axis);
+const display = (e: SVGElement, on: boolean): void => { e.style.display = on ? '' : 'none'; };
+const point = (dot: SVGCircleElement, s: ArtistInfo, j: number): void => attrs(dot, { cx: s.p[2 * j], cy: s.p[2 * j + 1] });
+const el = <K extends keyof SVGElementTagNameMap>(tag: K, values: Readonly<Record<string, string | number>>): SVGElementTagNameMap[K] => {
   const e = document.createElementNS(NS, tag);
-  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  attrs(e, values);
   return e;
 };
 const html = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = ''): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
-  if (text !== '') e.textContent = text;
-  if (cls !== '') e.className = cls;
+  e.textContent = text;
+  e.className = cls;
   return e;
 };
 
@@ -231,13 +235,14 @@ function sameX(a: AxesInfo, b: AxesInfo): boolean {
   if (a.x.s !== b.x.s || a.x.s === 'cat' || a.cb || b.cb) return false;
   const along = (q: AxesInfo): boolean => q.a.some((s) => s.p.length > 0 && (q.x.s === 'date' || s.s === 'x'));
   if (!along(a) || !along(b)) return false;
-  const lo1 = Math.min(fwd(a.x, a.x.lim[0]), fwd(a.x, a.x.lim[1])), hi1 = Math.max(fwd(a.x, a.x.lim[0]), fwd(a.x, a.x.lim[1]));
-  const lo2 = Math.min(fwd(b.x, b.x.lim[0]), fwd(b.x, b.x.lim[1])), hi2 = Math.max(fwd(b.x, b.x.lim[0]), fwd(b.x, b.x.lim[1]));
+  const x = bounds(a.x), y = bounds(b.x);
+  const lo1 = Math.min(...x), hi1 = Math.max(...x), lo2 = Math.min(...y), hi2 = Math.max(...y);
   const union = Math.max(hi1, hi2) - Math.min(lo1, lo2);
   return union > 0 && (Math.min(hi1, hi2) - Math.max(lo1, lo2)) / union >= 0.8;
 }
 type Entry = { readonly svg: SVGSVGElement; readonly k: number; readonly info: AxesInfo; readonly gid: number; readonly lead: boolean };
-type Painter = { readonly paint: (gid: number, v: number, skip: readonly number[], svg: SVGSVGElement, hit: readonly ArtistInfo[]) => void; readonly clear: () => void };
+/** `paint` returns the readout of its synced panels at that x (`readout: 'synced'`): a heading and rows per panel. */
+type Painter = { readonly paint: (gid: number, v: number, skip: readonly Live[], hit: readonly Hit[], read: boolean) => readonly HTMLElement[]; readonly clear: () => void };
 /** The Axes that sync with each other: one per figure by default, one per name across figures. */
 export type Hub = { readonly entries: Entry[]; readonly painters: Set<Painter>; readonly zooms: Set<HubZoom>; last: readonly number[] };
 /** A zoom controller as its hub sees it: another figure's x-limits arriving, and a reset. */
@@ -258,10 +263,10 @@ export function hubFor(sync: boolean | string, svg: SVGSVGElement): readonly Hub
 export function groupOf(h: Hub, svg: SVGSVGElement, k: number, info: AxesInfo): number {
   const known = h.entries.find((e) => e.svg === svg && e.k === k);
   if (known) return known.gid;
-  const twin = h.entries.find((e) => e.svg === svg && info.x.g >= 0 && e.info.x.g === info.x.g && !info.cb);
-  const lead = twin ? [] : h.entries.filter((e) => e.lead && sameX(e.info, info));
-  const gid = twin ? twin.gid : lead.length > 0 ? lead[0].gid : h.entries.reduce((m, e) => Math.max(m, e.gid + 1), 0);
-  h.entries.push({ svg, k, info, gid, lead: !twin && lead.length === 0 });
+  const peer = h.entries.find((e) => e.svg === svg && info.x.g >= 0 && e.info.x.g === info.x.g && !info.cb)
+    || h.entries.find((e) => e.lead && sameX(e.info, info));
+  const gid = peer ? peer.gid : h.entries.reduce((m, e) => Math.max(m, e.gid + 1), 0);
+  h.entries.push({ svg, k, info, gid, lead: !peer });
   return gid;
 }
 
@@ -269,7 +274,7 @@ type Live = { readonly k: number; readonly info: AxesInfo; readonly groups: Read
 /** The SVG currently showing the readout: what another SVG, a tap outside, Escape or a scroll asks of it. */
 type Owner = { readonly svg: SVGSVGElement; readonly hide: () => void; readonly place: () => void };
 /** The tooltip one attach() shares among its SVGs, its settings, and which SVG holds it (at most one). */
-type Tip = { readonly el: HTMLDivElement; readonly format: Format; readonly compact: number; readonly gap: number; readonly touchGap: number; readonly margin: number; readonly above: boolean; readonly cursor: boolean; readonly sync: boolean | string; on: readonly Owner[] };
+type Tip = Required<AttachOptions> & { readonly el: HTMLDivElement; on: readonly Owner[] };
 
 /** The part of `svg` the reader can see, as client [left, top, right, bottom]: its box cut by the viewport and any
  *  ancestor that clips (a sideways-scrolling figure). Empty (right <= left) when it is out of view. */
@@ -301,11 +306,56 @@ function wire(svg: SVGSVGElement, tip: Tip): () => void {
 }
 
 function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>>, at: number[], shown: boolean): () => void {
-  const { format } = tip;
+  const { format } = tip, custom = format !== formatValue;
+  /** One series' value at point j: swatch, name (or a muted fallback), value and unit. barh: the value is along x. */
+  const valueRow = (info: AxesInfo, art: ArtistInfo, j: number, under: string[], cls = ''): HTMLElement => {
+    const horiz = art.s === 'y', V = horiz ? info.x : info.y, vw = horiz ? 'x' : 'y';
+    const val = art.d[2 * j + (horiz ? 0 : 1)], base = art.b[j] || 0;
+    // the unit from the value axis' label, else from the title ("API latency (ms, log)")
+    const vu = unitOf(V.t || info.ti), head = html('div', '', cls), sw = html('i');
+    sw.style.background = art.c;
+    head.append(sw);
+    // an unlabelled artist is named, muted, by the value axis' label or else the Axes title, without their parentheses
+    const name = art.l || [unitOf(V.t).name, info.ti.replace(/\s*[([].*$/, '')].find((t) => t && t.length <= 28);
+    if (name) head.append(html(art.l ? 'b' : 'u', name), ' ');
+    const showValue = (n: number, axis: AxisInfo): string => {
+      const text = format(n, axis, vw, true, svg);
+      return custom ? text : glue(text, vu.plain);
+    };
+    head.append(html('span', showValue(val - base, base ? { ...V, s: 'linear' } : V)));
+    if (!custom && vu.muted) head.append(' ', html('u', vu.muted));
+    if (base) under.push(showValue(val, V) + ' total');
+    if (art.n > 0) under.push(`sampled ${art.d.length / 2} of ${art.n}`);
+    if (cls && under.length) head.append(' ', html('small', under.join(' · ')));
+    return head;
+  };
+  /** Where point j sits along the position axis, as that axis shows it: a fixed-tick axis shows only a point on a tick.
+   *  `shared`: the unit may come from another Axes sharing that axis (a sharex stack labels only its bottom one). */
+  const position = (info: AxesInfo, art: ArtistInfo, j: number, shared: boolean): string[] => {
+    const o = art.s === 'y' ? 1 : 0, key = o ? 'y' : 'x', P = info[key], v = art.d[2 * j + o];
+    if (!custom && P.fixed) return [tickLabelAt(P.tk, v)].filter(Boolean);
+    const text = format(v, P.s === 'date' ? { ...P, step: dateStep(art, o) } : P, key, true, svg);
+    if (custom || P.s === 'date' || P.s === 'cat') return [text];
+    const label = (!P.t && shared && P.g >= 0 && axes.map(({ info: b }) => b[key]).find((q) => q.g === P.g && q.t)) || P;
+    return [glue(text, unitOf(label.t).plain)];
+  };
+  /** Match the exact retained coordinate. Pixel proximity alone can show a value from another
+   *  timestamp, or carry a shorter series past its end. Keep the active index for repeated positions. */
+  const panelRows = (a: Live, { art, j }: Hit): readonly HTMLElement[] => {
+    const o = art.s === 'y' ? 1 : 0, v = art.d[2 * j + o], labelled = a.info.a.some((s) => s.l);
+    const rows: HTMLElement[] = [];
+    for (const s of a.info.a) {
+      if (a.off.has(s.i) || s.s !== art.s || (s !== art && labelled && !s.l)) continue;
+      const offset = s === art ? 2 * j + o : sampleAt(s, v, o);
+      if (offset < 0) continue;
+      rows.push(valueRow(a.info, s, (offset - o) / 2, [], s === art ? 'mpl-tip-r mpl-tip-active' : 'mpl-tip-r'));
+    }
+    return rows;
+  };
   const axes: Live[] = [];
   for (const g of Array.from(svg.querySelectorAll('g[data-mpl-axes]'))) {
-    const md = Array.from(g.children).filter((c) => c.tagName.toLowerCase() === 'metadata');
-    if (md.length === 0) continue;
+    const md = g.querySelector(':scope > metadata');
+    if (!md) continue;
     const groups = new Map<number, Element[]>();
     for (const e of Array.from(g.querySelectorAll('[data-artist]'))) {
       const i = Number(str(e.getAttribute('data-artist')).split('/')[1]);
@@ -314,7 +364,7 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
     const k = Number(g.getAttribute('data-mpl-axes')), off = offs.get(k) || new Set<number>();
     offs.set(k, off);
     for (const i of off) for (const e of groups.get(i) || []) e.classList.add('mpl-off');
-    axes.push({ k, info: parseSidecar(str(md[0].textContent)), groups, off });
+    axes.push({ k, info: parseSidecar(str(md.textContent)), groups, off });
   }
   if (axes.length === 0) return () => {};
   const layer = el('g', { class: 'mpl-overlay', 'pointer-events': 'none' });
@@ -331,40 +381,45 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
   // the other panels' crosshairs: a line and a dot per series on every synced Axes, moved without re-rendering
   const hub = hubFor(tip.sync, svg);
   const ghosts = hub.length === 0 ? [] : axes.map((a) => {
-    const g = el('g', { class: 'mpl-ghost' }), line = el('line', { y1: a.info.box[1], y2: a.info.box[3] }), series = a.info.a.filter((s) => s.s === 'x' && s.p.length > 0);
+    const g = el('g', { class: 'mpl-ghost' }), line = el('line', { y1: a.info.box[1], y2: a.info.box[3] }), series = a.info.a.filter((s) => s.s === 'x' && s.p.length);
     const dots = series.map((s) => { const c = el('circle', { r: 2.5 }); c.style.stroke = s.c; return c; });
     g.append(line, ...dots);
     g.style.display = 'none';
     layer.prepend(g);
-    return { a, g, line, series, dots, gid: groupOf(hub[0], svg, a.k, a.info), gap: Math.max(8, ...series.map((s) => 1.5 * Math.abs(s.p[s.p.length - 2] - s.p[0]) / Math.max(1, s.p.length / 2 - 1))) };
+    return { a, g, line, series, dots, gid: groupOf(hub[0], svg, a.k, a.info) };
   });
   const painter: Painter = {
-    paint: (gid, v, skip, from, hit) => {
+    paint: (gid, v, skip, hit, read) => {
+      if (svg.getClientRects().length === 0) return [];
+      const panels = new Map<string, HTMLElement[]>();
       for (const g of ghosts) {
         const b = g.a.info.box, x = dataToPixel(g.a.info, 'x', v), within = g.gid === gid && x >= b[0] - 1 && x <= b[2] + 1;
-        g.g.style.display = within ? '' : 'none';
+        display(g.g, within);
         if (!within) continue;
-        const own = from === svg && skip.includes(g.a.k);    // under the pointer: its crosshair is already there
-        g.line.style.display = own ? 'none' : '';
-        if (!own) { g.line.setAttribute('x1', String(x)); g.line.setAttribute('x2', String(x)); }
+        const rows = read ? panelRows(g.a, hit[0]) : [];
+        if (rows.length > 0) panels.set(b.join(), [...(panels.get(b.join()) || [html('small', g.a.info.ti || g.a.info.y.t, 'mpl-tip-h')]), ...rows]);
+        const own = skip.includes(g.a);    // under the pointer: its crosshair is already there
+        display(g.line, !own);
+        if (!own) attrs(g.line, { x1: x, x2: x });
         g.series.forEach((s, i) => {
-          const h = hit.includes(s) || g.a.off.has(s.i) ? [] : nearest([s], x, 0), near = h.length > 0 && Math.abs(s.p[2 * h[0].j] - x) <= g.gap;
-          g.dots[i].style.display = near ? '' : 'none';
-          if (near) { g.dots[i].setAttribute('cx', String(s.p[2 * h[0].j])); g.dots[i].setAttribute('cy', String(s.p[2 * h[0].j + 1])); }
+          const j = sampleAt(s, v, 0);
+          const near = j >= 0 && !hit.some((m) => m.art === s) && !g.a.off.has(s.i);
+          display(g.dots[i], near);
+          if (near) point(g.dots[i], s, j / 2);
         });
       }
+      return [...panels.values()].flat();
     },
     clear: () => { for (const g of ghosts) g.g.style.display = 'none'; },
   };
-  for (const h of hub) { h.painters.add(painter); if (h.last.length === 2) painter.paint(h.last[0], h.last[1], [], svg, []); }
+  for (const h of hub) { h.painters.add(painter); if (h.last.length === 2) painter.paint(h.last[0], h.last[1], [], [], false); }
   /** Whether this group spans more than one plot box (a twin alone has nothing to sync with). */
-  const spread = (h: Hub, gid: number, a: Live): boolean => h.entries.some((e) => e.gid === gid && (e.svg !== svg || e.info.box[0] !== a.info.box[0] || e.info.box[1] !== a.info.box[1]));
+  const spread = (h: Hub, gid: number, a: Live): boolean => h.entries.some((e) => e.gid === gid && (e.svg !== svg || e.info.box.join() !== a.info.box.join()));
   const unpaint = (): void => { for (const h of hub) { h.last = []; for (const p of h.painters) p.clear(); } };
 
   const hide = (): void => {
     cross.style.display = 'none'; undim();
-    if (tip.on.some((o) => o === me)) unpaint();
-    if (tip.on.some((o) => o === me)) { tip.el.hidden = true; tip.on = []; }
+    if (tip.on.includes(me)) { unpaint(); tip.el.hidden = true; tip.on = []; }
   };
   const dismiss = (): void => { at.splice(0); hide(); };
 
@@ -377,100 +432,82 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
     if (wide <= 0 || B <= T) return;
     t.classList.toggle('mpl-tip-compact', wide < tip.compact);
     t.style.setProperty('--mpl-tip-room', `${Math.max(120, wide - 2 * m)}px`);
-    const r = t.getBoundingClientRect(), [cx, cy] = toScreen(lx, ly), g = touch ? tip.touchGap : tip.gap;
-    const x = touch || tip.above ? cx - r.width / 2 : cx + g + r.width > R - m ? cx - g - r.width : cx + g;
-    const y = touch || tip.above ? (cy - g - r.height < T + m ? cy + g : cy - g - r.height) : cy + g + r.height > B - m ? cy - g - r.height : cy + g;
-    t.style.left = `${Math.round(clamp(L + m, R - m - r.width, x))}px`;
-    t.style.top = `${Math.round(clamp(T + m, B - m - r.height, y))}px`;
+    const { width, height } = t.getBoundingClientRect(), [cx, cy] = transform(lx, ly, false);
+    const g = touch ? tip.touchGap : tip.gap, above = touch || tip.placement === 'above';
+    const offset = (c: number, size: number, lo: number, hi: number, horizontal: boolean): string => {
+      const before = c - g - size, after = c + g;
+      const pos = above ? horizontal ? c - size / 2 : before >= lo ? before : after : after + size > hi ? before : after;
+      return Math.round(clamp(lo, hi - size, pos)) + 'px';
+    };
+    t.style.left = offset(cx, width, L + m, R - m, true);
+    t.style.top = offset(cy, height, T + m, B - m, false);
   };
   const me: Owner = { svg, hide: dismiss, place };
 
   /** Show the readout at SVG point (x, y): the nearest point of any Axes there, under the crosshair. */
   const show = (x: number, y: number, pick: readonly Hit[]): void => {
     const here = axes.filter((a) => inside(a.info.box, x, y));
-    if (here.length === 0) { dismiss(); return; }
+    if (!here.length) return dismiss();
     for (const o of tip.on) if (o !== me) o.hide();
     tip.on = [me];
     lx = x; ly = y;
     // series ordered along an axis follow the crosshair; a 2D point (a scatter marker) wins only under the pointer
-    const best = (f: (s: ArtistInfo) => boolean): readonly Hit[] => here.flatMap((a) => nearest(a.info.a.filter(f), x, y, a.off)).reduce((m: readonly Hit[], h) => (m.length === 0 || h.dist <= m[0].dist ? [h] : m), []);
-    const lines = best((s) => s.s !== 'xy'), spots = best((s) => s.s === 'xy'), ctm = svg.getScreenCTM(), scale = ctm ? Math.hypot(ctm.a, ctm.b) : 1;
+    const best = (spotsOnly: boolean): readonly Hit[] =>
+      nearest(here.flatMap((a) => a.info.a.filter((s) => (s.s === 'xy') === spotsOnly && !a.off.has(s.i))), x, y);
+    const lines = best(false), spots = best(true), ctm = svg.getScreenCTM(), scale = ctm ? Math.hypot(ctm.a, ctm.b) : 1;
     const onSpot = spots.length > 0 && spots[0].dist <= spots[0].art.r + (touch ? 8 : 3) / scale;
     const hit = pick.length > 0 ? pick : onSpot || lines.length === 0 ? spots : lines;
     // the crosshair snaps to the point the tooltip reports, so the two always agree (not to a far-off 2D point)
-    const snap = hit.length > 0 && (pick.length > 0 || onSpot || hit === lines);
-    const sx = snap && hit[0].art.s !== 'y' ? hit[0].art.p[2 * hit[0].j] : x, sy = snap && hit[0].art.s === 'y' ? hit[0].art.p[2 * hit[0].j + 1] : y;
+    const [target] = hit, snap = target && (onSpot || hit !== spots), snapX = snap && target.art.s !== 'y';
+    const sx = snapX ? target.art.p[2 * target.j] : x, sy = snap && target.art.s === 'y' ? target.art.p[2 * target.j + 1] : y;
     const b = here[0].info.box;
-    vx.setAttribute('x1', String(sx)); vx.setAttribute('x2', String(sx)); vx.setAttribute('y1', String(b[1])); vx.setAttribute('y2', String(b[3]));
-    hy.setAttribute('y1', String(sy)); hy.setAttribute('y2', String(sy)); hy.setAttribute('x1', String(b[0])); hy.setAttribute('x2', String(b[2]));
+    attrs(vx, { x1: sx, x2: sx, y1: b[1], y2: b[3] });
+    attrs(hy, { y1: sy, y2: sy, x1: b[0], x2: b[2] });
     cross.style.display = '';
     const rows: HTMLElement[] = [];
+    // readout 'series' / 'synced': at an ordered series' snapped position, every series there (and in 'synced' every synced panel)
+    const multi = !!target && target.art.s !== 'xy' && tip.readout !== 'nearest';
     undim();
-    if (hit.length > 0) {
-      const { art, j } = hit[0], owner = here.find((a) => a.info.a[art.i] === art) || axes.find((a) => a.info.a[art.i] === art) || here[0];
-      dot.setAttribute('cx', String(art.p[2 * j])); dot.setAttribute('cy', String(art.p[2 * j + 1]));
+    if (target) {
+      const { art, j } = target, owner = axes.find((a) => a.info.a[art.i] === art) || here[0];
+      point(dot, art, j);
       dot.style.display = '';
-      // barh: the value is along x and the position along y; everything else the other way round
-      const horiz = art.s === 'y', V = horiz ? owner.info.x : owner.info.y, P = horiz ? owner.info.y : owner.info.x, vw = horiz ? 'x' : 'y', pw = horiz ? 'y' : 'x';
-      const val = art.d[2 * j + (horiz ? 0 : 1)], base = art.b.length > 0 ? art.b[j] : 0;
-      const pos = P.s === 'date' ? { ...P, step: dateStep(art, horiz ? 1 : 0) } : P;
-      // the unit from the value axis' label, else from the title ("API latency (ms, log)")
-      const custom = format !== formatValue, vu = unitOf(V.t !== '' ? V.t : owner.info.ti), pu = unitOf(P.t);
-      const head = html('div'), sw = html('i');
-      sw.style.background = art.c;
-      head.append(sw);
-      // an unlabelled artist is named, muted, by the value axis' label or else the Axes title, without their parentheses
-      const fallback = [unitOf(V.t).name, owner.info.ti.replace(/\s*[([].*$/, '')].find((t) => t !== '' && t.length <= 28) || '';
-      if (art.l !== '') head.append(html('b', art.l), ' '); else if (fallback !== '') head.append(html('u', fallback), ' ');
-      const stacked = art.b.length > 0 && base !== 0;
-      const shown1 = format(stacked ? val - base : val, stacked ? { ...V, s: 'linear' } : V, vw, true, svg);
-      head.append(html('span', custom ? shown1 : glue(shown1, vu.plain)));
-      if (!custom && vu.muted !== '') head.append(' ', html('u', vu.muted));
-      rows.push(head);
-      const px1 = format(art.d[2 * j + (horiz ? 1 : 0)], pos, pw, true, svg);
-      // a coordinate the axis does not show is not printed: with fixed tick labels, only a point on a tick reads as that label
-      const fixedAxis = !custom && P.fixed, onTick = fixedAxis ? tickLabelAt(P.tk, art.d[2 * j + (horiz ? 1 : 0)]) : '';
-      const under = fixedAxis && onTick === '' ? [] : [fixedAxis ? onTick : custom || P.s === 'date' || P.s === 'cat' ? px1 : glue(px1, pu.plain)];
-      if (stacked) under.push(`${custom ? format(val, V, vw, true, svg) : glue(format(val, V, vw, true, svg), vu.plain)} total`);
-      if (art.n > 0) under.push(`sampled ${art.d.length / 2} of ${art.n}`);
-      if (under.length > 0) rows.push(html('small', under.join(' · ')));
+      const under = position(owner.info, art, j, multi);
+      if (!multi) rows.push(valueRow(owner.info, art, j, under));
+      if (under.length > 0) rows.push(html('small', under.join(' · '), multi ? 'mpl-tip-x' : ''));
       // only series in the Axes under the pointer (twins included) give way to the hovered one: other panels stay as they are
       for (const a of here) for (const [i, es] of a.groups) {
         const kind = a.info.a[i];
         if ((a !== owner || i !== art.i) && kind && kind.p.length > 0) for (const e of es) { e.classList.add('mpl-dim'); dims.push(e); }
       }
     } else dot.style.display = 'none';
+    const panels: HTMLElement[] = [];
     for (const h of hub) {
       const gid = groupOf(h, svg, here[0].k, here[0].info);
       unpaint();
       if (!spread(h, gid, here[0])) continue;
-      h.last = [gid, snap && hit[0].art.s !== 'y' ? hit[0].art.d[2 * hit[0].j] : pixelToData(here[0].info, 'x', x)];
-      for (const p of h.painters) p.paint(gid, h.last[1], here.map((a) => a.k), svg, hit.map((v) => v.art));
+      h.last = [gid, snapX ? target.art.d[2 * target.j] : pixelToData(here[0].info, 'x', x)];
+      for (const p of h.painters) panels.push(...p.paint(gid, h.last[1], here, hit, multi && tip.readout === 'synced' && target.art.s === 'x'));
     }
+    if (multi) rows.push(...(panels.length ? panels : here.flatMap((a) => panelRows(a, target))));
     if (tip.cursor) rows.push(html('small', [format(pixelToData(here[0].info, 'x', x), here[0].info.x, 'x', false, svg),
       ...here.map((a) => format(pixelToData(a.info, 'y', y), a.info.y, 'y', false, svg))].join(' · ')));
     tip.el.replaceChildren(...rows);
     tip.el.hidden = rows.length === 0;     // nothing near and no cursor readout: the crosshair alone
     place();
   };
-  const toSvg = (cx: number, cy: number): readonly number[] => {
+  const transform = (x: number, y: number, inverse: boolean): readonly number[] => {
     const m = svg.getScreenCTM();
     if (!m) return [];
-    const p = new DOMPoint(cx, cy).matrixTransform(m.inverse());
-    return [p.x, p.y];
-  };
-  const toScreen = (x: number, y: number): readonly number[] => {
-    const m = svg.getScreenCTM();
-    if (!m) return [0, 0];
-    const p = new DOMPoint(x, y).matrixTransform(m);
+    const p = new DOMPoint(x, y).matrixTransform(inverse ? m.inverse() : m);
     return [p.x, p.y];
   };
 
   let frame = 0, fingers = 0, cur: readonly number[] = [], press: readonly number[] = [];
   const showAt = (): void => {
-    const p = toSvg(cur[0], cur[1]);
+    const p = transform(cur[0], cur[1], true);
     if (p.length !== 2) return;
-    at.splice(0, 3, p[0], p[1], touch ? 1 : 0);
+    at.splice(0, 3, ...p, touch ? 1 : 0);
     show(p[0], p[1], []);
   };
   const zoomed = (): boolean => svg.hasAttribute('data-mpl-zoom');
@@ -483,10 +520,6 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
     if (frame !== 0) return;
     frame = requestAnimationFrame(() => { frame = 0; showAt(); });
   };
-  const down = (e: PointerEvent): void => {
-    if (e.pointerType === 'touch') { press = fingers === 0 && !onLegend(e) ? [e.clientX, e.clientY] : []; fingers++; }
-    move(e);
-  };
   // under mpl/zoom a touch pans, so the readout comes on lift, when the finger did not travel (a tap)
   const lift = (e: PointerEvent): void => {
     if (e.pointerType !== 'touch') return;
@@ -498,13 +531,16 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
     }
     press = [];
   };
-  // a finger lifting fires pointerleave too: a tapped value stays (until the next tap, a tap outside, or Escape)
-  const leave = (e: PointerEvent): void => { if (e.pointerType !== 'touch') dismiss(); };
-  svg.addEventListener('pointermove', move);
-  svg.addEventListener('pointerdown', down);
-  svg.addEventListener('pointerup', lift);
-  svg.addEventListener('pointercancel', lift);
-  svg.addEventListener('pointerleave', leave);
+  const events = new AbortController(), options = { signal: events.signal };
+  svg.addEventListener('pointermove', move, options);
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') { press = fingers === 0 && !onLegend(e) ? [e.clientX, e.clientY] : []; fingers++; }
+    move(e);
+  }, options);
+  svg.addEventListener('pointerup', lift, options);
+  svg.addEventListener('pointercancel', lift, options);
+  // A finger lifting fires pointerleave too. Keep a tapped value until the next tap or Escape.
+  svg.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') dismiss(); }, options);
   // re-rendered under a resting pointer or a tapped value: the readout follows the new view
   if (at.length === 3 && shown) { touch = at[2] === 1; show(at[0], at[1], []); }
 
@@ -529,9 +565,9 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
     }
     const series = a.info.a.filter((s) => s.p.length > 0);
     if (series.length === 0) continue;
-    const b = a.info.box, kb = el('rect', { class: 'mpl-kb', x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1], tabindex: 0, role: 'application', 'data-mpl-k': a.k });
-    kb.setAttribute('aria-label', `Plot ${a.k + 1}: arrow keys move between points, up and down between series`);
-    kb.setAttribute('pointer-events', 'none');
+    const [x, y, right, bottom] = a.info.box;
+    const kb = el('rect', { class: 'mpl-kb', x, y, width: right - x, height: bottom - y, tabindex: 0, role: 'application',
+      'data-mpl-k': a.k, 'aria-label': `Plot ${a.k + 1}: arrow keys move between points, up and down between series`, 'pointer-events': 'none' });
     let si = 0, pj = -1;
     kb.addEventListener('keydown', (e) => {
       const dir = KEYS[e.key];
@@ -540,10 +576,9 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
       e.preventDefault();
       const vis = series.filter((s) => !a.off.has(s.i));
       if (vis.length === 0) return;
-      if (e.key === 'ArrowDown') si++;
-      if (e.key === 'ArrowUp') si--;
+      si += e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
       const s = vis[((si % vis.length) + vis.length) % vis.length], n = s.p.length / 2;
-      pj = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : Math.min(n - 1, Math.max(0, pj < 0 ? 0 : pj + dir));
+      pj = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : clamp(0, n - 1, pj + dir);
       touch = false;
       show(s.p[2 * pj], s.p[2 * pj + 1], [{ art: s, j: pj, dist: 0 }]);
     });
@@ -551,8 +586,7 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
     hits.append(kb);
   }
   return () => {
-    svg.removeEventListener('pointermove', move); svg.removeEventListener('pointerdown', down); svg.removeEventListener('pointerup', lift);
-    svg.removeEventListener('pointercancel', lift); svg.removeEventListener('pointerleave', leave);
+    events.abort();
     if (frame !== 0) cancelAnimationFrame(frame);
     hide(); layer.remove();
     for (const h of hub) h.painters.delete(painter);
@@ -579,45 +613,47 @@ export type AttachOptions = {
   /** The crosshair follows along in Axes that show the same x. true (default): within each figure; a name: also across
    *  every figure attached with that name; false: off. See sameX for the rule. mpl/zoom has the same option. */
   readonly sync: boolean | string;
-};
+} & Partial<{
+  /** What the tooltip lists. 'nearest' (default): the nearest point. 'series': at an ordered series' snapped position,
+   *  every visible series of the hovered Axes (and its twin) with a point there, under the shared position. 'synced': that,
+   *  for every panel synced with it (see `sync`), each under a heading. */
+  readonly readout: Readout;
+}>;
+/** The readout option of attach(). */
+export type Readout = 'nearest' | 'series' | 'synced';
 
 /**
  * Make every annotated SVG under `root` interactive (fig.toSVG({ interactive: true }), inlined in the page).
  * Returns a function that undoes it. The second argument is either a value formatter (see formatValue) or AttachOptions.
  */
 export function attach(root: ParentNode = document, options: Format | Partial<AttachOptions> = {}): () => void {
-  if (document.querySelectorAll('style.mpl-css').length === 0) {
-    const s = document.createElement('style');
-    s.className = 'mpl-css';
-    s.textContent = CSS;
-    document.head.append(s);
-  }
-  const o: Partial<AttachOptions> = typeof options === 'function' ? { format: options } : options;
+  if (!document.querySelector('style.mpl-css')) document.head.append(html('style', CSS, 'mpl-css'));
+  const {
+    format, compact = 480, gap = 14, touchGap = 32, margin = 4, placement = 'auto', cursor = false, sync = true, readout = 'nearest',
+  } = typeof options === 'function' ? { format: options } : options;
   const el0 = html('div', '', 'mpl-tip');
   el0.hidden = true;
   el0.setAttribute('role', 'status');
   document.body.append(el0);
   const tip: Tip = {
-    el: el0, format: typeof o.format === 'function' ? o.format : formatValue, compact: num(o.compact, 480), gap: num(o.gap, 14), touchGap: num(o.touchGap, 32),
-    margin: num(o.margin, 4), above: o.placement === 'above', cursor: o.cursor === true, sync: typeof o.sync === 'string' || o.sync === false ? o.sync : true, on: [],
+    compact, gap, touchGap, margin, placement, cursor, sync, readout,
+    format: typeof format === 'function' ? format : formatValue, el: el0, on: [],
   };
-  const svgs = Array.from(root.querySelectorAll('svg')).filter((s) => s.querySelectorAll('g[data-mpl-axes]').length > 0);
+  const svgs = Array.from(root.querySelectorAll('svg')).filter((s) => s.querySelector('g[data-mpl-axes]'));
   if (root instanceof SVGSVGElement) svgs.push(root);
   const undo = svgs.map((s) => wire(s, tip));
   // a tap outside the chart holding the readout, or Escape, dismisses it; it stays by its point through a scroll or resize
-  const outside = (e: PointerEvent): void => { if (e.pointerType === 'touch') for (const h of tip.on) if (!(e.target instanceof Node && h.svg.contains(e.target))) h.hide(); };
-  const esc = (e: KeyboardEvent): void => { if (e.key === 'Escape') for (const h of tip.on) h.hide(); };
   const replace = (): void => { for (const h of tip.on) h.place(); };
-  document.addEventListener('pointerdown', outside, { capture: true, passive: true });
-  document.addEventListener('keydown', esc);
-  addEventListener('scroll', replace, { capture: true, passive: true });
-  addEventListener('resize', replace);
+  const events = new AbortController(), { signal } = events, capture = { signal, capture: true, passive: true };
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') for (const h of tip.on) if (!(e.target instanceof Node && h.svg.contains(e.target))) h.hide();
+  }, capture);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') for (const h of tip.on) h.hide(); }, { signal });
+  addEventListener('scroll', replace, capture);
+  addEventListener('resize', replace, { signal });
   return () => {
+    events.abort();
     for (const u of undo) u();
     el0.remove();
-    document.removeEventListener('pointerdown', outside, { capture: true });
-    document.removeEventListener('keydown', esc);
-    removeEventListener('scroll', replace, { capture: true });
-    removeEventListener('resize', replace);
   };
 }

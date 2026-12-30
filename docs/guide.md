@@ -413,11 +413,22 @@ attach(document, {
   margin: 4,             // CSS px kept from the chart's edges
   placement: 'auto',     // 'auto': beside a mouse, above a finger; 'above': above and centred for every pointer
   cursor: false,         // true also lists the cursor's own data coordinates under the point
+  readout: 'nearest',    // Also supports 'series' and 'synced'
 });
 ```
 
-Panels that show the same x read together: hovering one draws the vertical crosshair at that x in the others, with a
-dot on each series at its nearest point (a finger's value does the same, and persists with it). The tooltip and the
+Use `readout: 'series'` to compare the visible series on a panel and its twin axis at one sample position.
+Use `readout: 'synced'` to group values from linked panels under their titles. The chart where you move
+the pointer or press an arrow key determines which mode applies, including across a named group.
+
+Only samples with exactly the same stored coordinate appear together. The client omits a series if its
+data ends earlier, skips the position, or its retained samples lack that coordinate. The tooltip identifies
+sampled series and gives the retained and original point counts. Hiding a series in the legend also hides
+its row. When an axis has labeled series, unlabeled decoration is omitted unless it is the active series.
+Scatter points still produce a single readout. Horizontal bars compare positions along y in the hovered panel.
+
+Panels that show the same x read together. Hovering one draws the vertical crosshair at that x in the others, with a
+dot on each series with a sample at that x (a finger's value does the same, and persists with it). The tooltip and the
 horizontal line stay on the hovered panel. Two Axes sync when they share an x axis (`sharex`, `twinx`), or when all of
 these hold: the same kind of x scale, never categories; x-limits at least 80% the same (intersection over union, at
 first paint, so zooming does not change who syncs); and both hold data along x (a series with points on a date axis; on
