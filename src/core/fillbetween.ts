@@ -48,7 +48,10 @@ const order = (v: readonly number[]): readonly number[] => (v.length === 2 && v[
 function crossing(t: Float64Array, f1: Float64Array, f2: Float64Array, idx: number): readonly [number, number] {
   const im1 = Math.max(idx - 1, 0);
   const ts: number[] = [], diff: number[] = [], f1s: number[] = [];
-  for (let i = im1; i <= idx && i < t.length; i++) { ts.push(t[i]); diff.push(f1[i] - f2[i]); f1s.push(f1[i]); }
+  for (let i = im1; i <= idx && i < t.length; i++) {
+    if (!Number.isFinite(t[i]) || !Number.isFinite(f1[i]) || !Number.isFinite(f2[i])) continue;
+    ts.push(t[i]); diff.push(f1[i] - f2[i]); f1s.push(f1[i]);
+  }
   const o1 = order(diff);
   const rootT = npInterp(0, o1.map((i) => diff[i]), o1.map((i) => ts[i]));
   const o2 = order(ts);

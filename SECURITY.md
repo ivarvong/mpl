@@ -2,9 +2,17 @@
 
 ## Reporting a vulnerability
 
-Please report security issues privately through GitHub's "Report a vulnerability" (Security advisories) on
-https://github.com/ivarvong/mpl, or by email to ivar@ivarvong.com. Do not open a public issue for a vulnerability.
-Expect an acknowledgement within a few days.
+Report vulnerabilities, suspected abuse of the public demo and possible data exposure privately to
+ivar@ivarvong.com. Expect an acknowledgement within a few days. Use the public issue tracker for ordinary
+bugs involving only public examples.
+
+Include the affected product, version if known, approximate UTC time and a short description. Use
+synthetic examples. Omit full chart URLs, credentials, screenshots containing private data and customer
+measurements. Ask for an approved secure transfer method first if additional evidence is needed.
+
+The maintainer should acknowledge and triage the report, preserve minimal evidence, contain affected
+distribution or service paths, verify a correction and notify the reporter. Follow the affected
+organization’s incident process for restricted material.
 
 ## Scope notes
 

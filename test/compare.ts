@@ -2,7 +2,8 @@
 //  1. exact: xlim/ylim, tick locations, tick label strings, offset text, legend box
 //  2. pixels: our own Agg/FreeType rasterization vs matplotlib's Agg PNG, byte for byte.
 //     No residual allowed: every case must be pixel-exact (log scales use correctly rounded log10/exp, src/core/libm.ts).
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { renderRGBA } from '../src/render/agg.ts';
 import type { Scene } from '../src/index.ts';
 import { checkBlocks } from '../src/render/agg/canvas.ts';
@@ -11,13 +12,21 @@ import { Tracer } from '../src/trace.ts';
 import { build, loadFixture, type Fixture } from '../tools/replay.ts';
 import { compare, readPNG } from './png-oracle.ts';
 
-const REF = new URL('../fixtures/ref/', import.meta.url).pathname;
-const OUT = new URL('../fixtures/out/', import.meta.url).pathname;
+const REF = fileURLToPath(new URL('../fixtures/ref/', import.meta.url));
+const OUT = fileURLToPath(new URL('../fixtures/out/', import.meta.url));
 mkdirSync(OUT, { recursive: true });
 
 const names: string[] = JSON.parse(readFileSync(REF + '_index.json', 'utf8'));
 const only = process.argv[2];
-const close = (a: number, b: number): boolean => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+if (!names.length || new Set(names).size !== names.length) throw new Error('Empty or duplicate reference index');
+if (only !== undefined && !names.includes(only)) throw new Error(`Unknown reference: ${only}`);
+const expected = new Set(names.flatMap((name) => ['.json', '.svg', '.png'].map((e) => name + e)));
+const metadata = new Set(['_index.json', '_dates_fuzz.json', '_layout.json', '_libm.json', '_rrule_dates_fuzz.json', '_ticker_fuzz.json']);
+for (const file of readdirSync(REF)) {
+  if (/\.(json|svg|png)$/.test(file) && !metadata.has(file) && !expected.delete(file)) throw new Error(`Unindexed reference: ${file}`);
+}
+if (expected.size) throw new Error(`Missing references: ${[...expected].join(', ')}`);
+const close = (a: number, b: number): boolean => Math.abs(a - b) <= 32 * Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b));
 const arrEq = <T>(a: readonly T[], b: readonly T[], f: (p: T, q: T) => boolean = close as unknown as (p: T, q: T) => boolean): boolean =>
   a.length === b.length && a.every((v, i) => f(v, b[i] as T));
 
@@ -52,9 +61,11 @@ for (const name of names) {
   for (const k of ['xlim', 'ylim', 'xticks', 'yticks']) if (!arrEq(got[k], fx[k])) problems.push(`${k}: got ${JSON.stringify(got[k])} want ${JSON.stringify(fx[k])}`);
   for (const k of ['xticklabels', 'yticklabels']) if (!arrEq(got[k], fx[k], (a: string, b: string) => a === b)) problems.push(`${k}: got ${JSON.stringify(got[k])} want ${JSON.stringify(fx[k])}`);
   for (const k of ['xoffset', 'yoffset']) if (got[k] !== fx[k]) problems.push(`${k}: got ${JSON.stringify(got[k])} want ${JSON.stringify(fx[k])}`);
-  // every axes (twins too), including minor ticks and labels; `figaxes` (newer fixtures) lists fig.axes, colorbar caxes included
-  const figAxes: boolean = Array.isArray(fx.figaxes);
-  ((figAxes ? fx.figaxes : fx.axes) || []).forEach((want: Got, i: number) => {
+  // Require the complete list, including twins and colorbar axes. Never fall back to a partial record.
+  const axes = fx.figaxes;
+  if (!Array.isArray(axes) || axes.length === 0) throw new Error(`Missing figaxes in ${name}`);
+  if (got.axes.length !== axes.length) problems.push(`axis count: got ${got.axes.length} want ${axes.length}`);
+  axes.forEach((want: Got, i: number) => {
     const g = got.axes[i];
     if (!g) { problems.push(`axes[${i}] missing`); return; }
     for (const a of ['x', 'y']) {
@@ -86,5 +97,5 @@ for (const name of names) {
   for (const p of problems) console.log('     ' + p);
 }
 console.log(`\n${pass} pass, ${fail} fail; ${rows.filter((r) => r.exact).length}/${rows.length} pixel-exact vs Agg; mean rms ${(rows.reduce((s, r) => s + r.rms, 0) / rows.length).toFixed(4)}`);
-if (fail > 0) process.exitCode = 1;
+if (fail > 0 || pass !== (only ? 1 : names.length)) process.exitCode = 1;
 writeFileSync(OUT + '_results.json', JSON.stringify(rows, null, 1));

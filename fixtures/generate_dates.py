@@ -140,7 +140,7 @@ def run_case(name, calls):
             getattr(ax, fn)(*args, **kwargs)
         fig.canvas.draw()
         recs = [record(a, fig) for a in axes]
-        rec = dict(spec=calls, style=None, rc={}, **recs[0], axes=recs)
+        rec = dict(spec=calls, style=None, rc={}, **recs[0], axes=recs, figaxes=[record(a, fig) for a in fig.axes])
         fig.savefig(os.path.join(OUT, f"{name}.svg"))
         fig.savefig(os.path.join(OUT, f"{name}.png"))
         with open(os.path.join(OUT, f"{name}.json"), "w") as f:

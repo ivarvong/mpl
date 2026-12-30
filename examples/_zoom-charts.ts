@@ -16,12 +16,16 @@ function rng(seed: number): () => number {
   return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 2 ** 32; };
 }
 
+// Synthetic source values use a fixed resolution because JS engines can differ in the
+// final bit of sin/cos/exp. The chart and sidecar must preserve these inputs exactly.
+const sample = (x: number): number => Math.round(x * 1e9) / 1e9;
+
 /** Lines and a scatter with a legend (linear axes). */
 export function lines(): Figure {
   const xs = Array.from({ length: 400 }, (_, i) => i / 20);
   const [fig, ax] = subplots({ figsize: [6.4, 3.2], rc });
-  ax.plot(xs, xs.map((x) => Math.sin(x) * Math.exp(-x / 12)), { label: 'damped sin' });
-  ax.plot(xs, xs.map((x) => Math.cos(x * 1.7) * 0.6), { label: 'cos', ls: '--' });
+  ax.plot(xs, xs.map((x) => sample(Math.sin(x) * Math.exp(-x / 12))), { label: 'damped sin' });
+  ax.plot(xs, xs.map((x) => sample(Math.cos(x * 1.7) * 0.6)), { label: 'cos', ls: '--' });
   ax.scatter([1, 4, 7, 10, 13, 16], [0.5, -0.4, 0.8, -0.6, 0.2, 0.1], { label: 'samples', color: 'C3', zorder: 3 });
   ax.set_title('Lines and points');
   ax.legend({ loc: 'upper right' });
@@ -32,7 +36,7 @@ export function lines(): Figure {
 /** Latency percentiles on a log y axis. */
 export function logy(): Figure {
   const r = rng(7), xs = Array.from({ length: 120 }, (_, i) => i);
-  const p50 = xs.map((i) => 20 + 6 * Math.sin(i / 9) + 4 * r());
+  const p50 = xs.map((i) => sample(20 + 6 * Math.sin(i / 9) + 4 * r()));
   const p99 = p50.map((v, i) => v * (4 + 3 * r()) + (i % 37 === 0 ? 900 : 0));
   const [fig, ax] = subplots({ figsize: [6.4, 3.2], rc });
   ax.plot(xs, p50, { label: 'p50' });
@@ -63,12 +67,12 @@ export function dates(): Figure {
 export function shared(): Figure {
   const xs = Array.from({ length: 200 }, (_, i) => i / 10);
   const [fig, [top, bottom]] = subplots(2, 1, { figsize: [6.4, 4.4], sharex: true, rc });
-  top.plot(xs, xs.map((x) => Math.sin(x)), { label: 'sin' });
+  top.plot(xs, xs.map((x) => sample(Math.sin(x))), { label: 'sin' });
   top.set_ylabel('sin');
   const tw = top.twinx();
-  tw.plot(xs, xs.map((x) => 100 + 40 * Math.cos(x / 2)), { color: 'C1', label: 'level' });
+  tw.plot(xs, xs.map((x) => sample(100 + 40 * Math.cos(x / 2))), { color: 'C1', label: 'level' });
   tw.set_ylabel('level');
-  bottom.bar(xs.filter((_, i) => i % 5 === 0), xs.filter((_, i) => i % 5 === 0).map((x) => 1 + Math.abs(Math.sin(x / 3)) * 4), { width: 0.4, color: 'C2', label: 'count' });
+  bottom.bar(xs.filter((_, i) => i % 5 === 0), xs.filter((_, i) => i % 5 === 0).map((x) => sample(1 + Math.abs(Math.sin(x / 3)) * 4)), { width: 0.4, color: 'C2', label: 'count' });
   bottom.set_ylabel('count');
   bottom.set_xlabel('t');
   top.set_title('sharex + twinx: one pan moves all three');
@@ -81,7 +85,7 @@ export function scatter(n = 2000): Figure {
   const r = rng(42), x: number[] = [], y: number[] = [], c: number[] = [];
   for (let i = 0; i < n; i++) {
     const a = r() * 2 * Math.PI, d = Math.sqrt(-2 * Math.log(r() || 1e-12));
-    x.push(d * Math.cos(a)); y.push(d * Math.sin(a) * 0.6 + 0.3 * x[i]); c.push(Math.hypot(x[i], y[i]));
+    x.push(sample(d * Math.cos(a))); y.push(sample(d * Math.sin(a) * 0.6 + 0.3 * x[i])); c.push(sample(Math.hypot(x[i], y[i])));
   }
   const [fig, ax] = subplots({ figsize: [6.4, 4], rc });
   const sc = ax.scatter(x, y, { c, cmap: 'viridis', s: 8, edgecolors: 'none' });
@@ -107,14 +111,14 @@ export function dashboard(): Figure {
   lat.set_yscale('log'); lat.set_ylabel('ms'); lat.set_title('API latency'); lat.legend({ loc: 'upper left' });
   budget.plot(ts, ts.map((_, i) => 62 - 0.03 * i - (i > 88 ? 6 : 0)));
   budget.set_ylabel('% left'); budget.set_title('Error budget remaining');
-  tput.plot(ts, ts.map((_, i) => 1900 + 700 * Math.sin(i / 23) + 60 * r()), { label: 'requests' });
+  tput.plot(ts, ts.map((_, i) => sample(1900 + 700 * Math.sin(i / 23) + 60 * r())), { label: 'requests' });
   tput.set_ylabel('requests / s'); tput.set_title('Throughput and 5xx');
   const tw = tput.twinx();
   tw.step(ts, ts.map((_, i) => 0.1 + 0.1 * r() + 2.8 * spike(i)), { color: 'C3', label: '5xx' });
   tw.set_ylabel('5xx (%)');
   hist.hist(Array.from({ length: 2000 }, () => 40 + 260 * r() * r()), { bins: 40, histtype: 'stepfilled', label: 'baseline' });
   hist.set_xlabel('ms'); hist.set_title('Latency distribution');
-  cpu.plot(ts, ts.map((_, i) => 44 + 12 * Math.sin(i / 19) + 4 * r() + 34 * spike(i)), { label: 'median' });
+  cpu.plot(ts, ts.map((_, i) => sample(44 + 12 * Math.sin(i / 19) + 4 * r() + 34 * spike(i))), { label: 'median' });
   cpu.set_ylabel('%'); cpu.set_title('CPU'); cpu.set_ylim(0, 105);
   ends.barh(['/healthz', '/catalog', '/auth', '/cart', '/checkout', '/search'], [4, 88, 96, 252, 388, 413], { color: 'C0' });
   ends.set_title('p99 by endpoint (ms)');

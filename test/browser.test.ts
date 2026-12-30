@@ -1,6 +1,7 @@
 // dist/browser (the published ES modules, unbundled) in real headless Chromium via Playwright: each runtime
 // case renders toSVG() and toPNGSync() in the page, and both must equal mpl-on-Node byte for byte and
 // match matplotlib's Agg PNG pixel for pixel. `npm run test:browser` (needs `npx playwright install chromium-headless-shell`).
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -10,7 +11,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { chromium } from 'playwright';
 import { check, fixtures, PALETTE, type RuntimeOutput } from './runtime/common.ts';
 
-const ROOT = new URL('../', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
 execFileSync(process.execPath, [join(ROOT, 'scripts/build_package.ts')], { stdio: 'pipe' });
 const DIST = join(ROOT, 'dist/browser');
 const replayJs = stripTypeScriptTypes(readFileSync(join(ROOT, 'tools/replay-core.ts'), 'utf8'), { mode: 'strip' });
@@ -76,7 +77,7 @@ try {
   if (!leanOk) fails++;
   console.log(`${leanOk ? 'PASS' : 'FAIL'} chromium mpl/core: font→${lean2.fontErr}; imshow default cmap→${lean2.cmapErr}`);
 
-  type Out = { name: string; svg: string; png64: string; pal64: string; ms: number };
+  type Out = { name: string; svg: string; png64: string; pal64: string; stream64: string; ms: number };
   const outs: Out[] = await page.evaluate(async ([fx, palette]: readonly [Record<string, unknown>, typeof PALETTE]) => {
     // served paths, typed as the sources they are built from
     const lib: string = '/lib/index.js', core: string = '/replay-core.js', fonts: string = '/lib/fonts/all.js';
@@ -86,18 +87,22 @@ try {
     // oxlint-disable-next-line unicorn/consistent-function-scoping -- this body runs in the page; it cannot see the outer scope
     const b64 = (u: Uint8Array): string => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
     const dates = { AutoDateLocator: m.AutoDateLocator, ConciseDateFormatter: m.ConciseDateFormatter, DateFormatter: m.DateFormatter, DayLocator: m.DayLocator, HourLocator: m.HourLocator, MinuteLocator: m.MinuteLocator, MonthLocator: m.MonthLocator, SecondLocator: m.SecondLocator, YearLocator: m.YearLocator };
-    const res: Out[] = [];
-    for (const [name, spec] of Object.entries(fx)) {
+    // Begin all streams before awaiting any single result to exercise reader isolation.
+    return Promise.all(Object.entries(fx).map(async ([name, spec]) => {
       const t0 = performance.now();
       const fig = r.buildWith(spec, m.subplots, dates);
       const svg = fig.toSVG(), png = fig.toPNGSync(), pal = fig.toPNGSync(palette);
-      res.push({ name, svg, png64: b64(png), pal64: b64(pal), ms: performance.now() - t0 });
-    }
-    return res;
+      const dom = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      if (dom.querySelector('parsererror') || !dom.querySelector('svg path') || /(?:NaN|Infinity)/.test(svg)) {
+        throw new Error(`${name}: invalid SVG`);
+      }
+      const body = await new Response(m.pngStreamSync(fig.toRGBA())).arrayBuffer();
+      return { name, svg, png64: b64(png), pal64: b64(pal), stream64: b64(new Uint8Array(body)), ms: performance.now() - t0 };
+    }));
   }, [fixtures(), PALETTE] as const);
   if (errors.length > 0) { fails++; console.log(`FAIL page errors: ${errors.join('; ')}`); }
   console.log(`browser: ${browser.browserType().name()} ${browser.version()} (${ua.includes('Headless') ? 'headless' : 'headed'}, TZ Pacific/Kiritimati, locale de-DE)`);
-  const got: RuntimeOutput[] = outs.map((o) => ({ name: o.name, svg: o.svg, png: Buffer.from(o.png64, 'base64'), palette: Buffer.from(o.pal64, 'base64'), ms: o.ms }));
+  const got: RuntimeOutput[] = outs.map((o) => ({ name: o.name, svg: o.svg, png: Buffer.from(o.png64, 'base64'), palette: Buffer.from(o.pal64, 'base64'), stream: Buffer.from(o.stream64, 'base64'), ms: o.ms }));
   fails += check('chromium', got);
 } finally {
   await browser.close();

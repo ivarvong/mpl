@@ -38,7 +38,7 @@ function locations(spec: AxisSpec, lim: readonly [number, number], space: number
     case 'numeric': {
       const s = spec.scale;
       switch (s.kind) {
-        case 'linear':
+        case 'twoslope': case 'linear':
           return { major: spec.ticks.kind === 'fixed' ? spec.ticks.locs : autoTicks(lim[0], lim[1], space), minor: [] };
         case 'log': {                                                           // LogLocator major + LogLocator(subs='auto') minor
           const major = spec.ticks.kind === 'fixed' ? spec.ticks.locs : logTicks(lim[0], lim[1], s.base, { kind: 'major' }, space, minpos);
@@ -67,7 +67,7 @@ function format(spec: AxisSpec, l: Locs, lim: readonly [number, number], theme: 
     case 'numeric': {
       const s = spec.scale;
       switch (s.kind) {
-        case 'linear': {
+        case 'twoslope': case 'linear': {
           const f = theme.axes.formatter;                                        // ScalarFormatter
           const r = scalarFormat(l.major, lim, { useOffset: f.useOffset, offsetThreshold: f.offsetThreshold, powerlimits: f.limits, unicodeMinus: theme.axes.unicodeMinus });
           return { labels: r.labels.map(plain), offset: r.offset, minor: [] };

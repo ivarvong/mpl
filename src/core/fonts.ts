@@ -7,7 +7,7 @@
 //   - substitutions: the GSUB lookups behind ccmp/locl/rlig/calt/clig/liga for Latin text
 import { decodeTables, FACE_CATALOG, type BakedFace, type CatalogEntry, type FaceId, type GlyphContours } from './fontcodec.ts';
 import { lookup } from './std.ts';
-import { assertNever, none, some, type Option } from './types.ts';
+import { assertNever, none, some, type Option, type RenderDiagnostic } from './types.ts';
 import { tracer } from '../trace.ts';
 
 const getOr = <K, V>(m: ReadonlyMap<K, V>, k: K, d: V): V => { const o = lookup(m, k); return o.kind === 'some' ? o.value : d; };
@@ -389,9 +389,28 @@ export const missingGlyphMessage = (m: MissingGlyph): string => {
 const warned = new Set<string>();
 let glyphWarn: (msg: string) => void = (msg) => { console.warn(`UserWarning: ${msg}`); };
 export function setGlyphWarningSink(sink: (msg: string) => void): void { glyphWarn = sink; warned.clear(); }
+// Font shaping and layout are synchronous. Nest and restore the active collector even on
+// errors or reentrancy, and keep per-render delivery independent of console suppression.
+type GlyphContext = { readonly seen: Map<string, RenderDiagnostic>; axis: number };
+let active: Option<GlyphContext> = none;
+export function withGlyphDiagnostics<T>(seen: Map<string, RenderDiagnostic>, render: () => T): T {
+  const saved = active;
+  active = some({ seen, axis: -1 });
+  try { return render(); } finally { active = saved; }
+}
+export function onGlyphAxis<T>(axis: number, render: () => T): T {
+  if (active.kind === 'none') return render();
+  const ctx = active.value, saved = ctx.axis;
+  ctx.axis = axis;
+  try { return render(); } finally { ctx.axis = saved; }
+}
 function noteMissing(face: Face, ch: string): void {
   const cp = Number(ch.codePointAt(0));                          // ch is one code point from [...text]
   const msg = missingGlyphMessage({ kind: inFontFile(face, cp) ? 'not-bundled' : 'not-in-font', cp, family: face.family });
+  if (active.kind === 'some') {
+    const { seen, axis } = active.value;
+    seen.set(`${axis}/${face.id}/${cp}`, { kind: 'missing-glyph', axis, face: face.id, codepoint: cp, message: msg });
+  }
   if (warned.has(msg)) return;
   warned.add(msg);
   glyphWarn(msg);

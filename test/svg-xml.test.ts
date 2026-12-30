@@ -9,10 +9,10 @@ registerDefaultFonts();
 registerDefaultColormaps();
 
 const prefixesBound = (svg: string, where: string): void => {
-  const root = svg.slice(0, svg.indexOf('>') + 1);
+  const root = new Set([...svg.slice(0, svg.indexOf('>') + 1).matchAll(/xmlns:([\w-]+)=/g)].map((m) => m[1]));
   const used = new Set([...svg.matchAll(/<[^>]*?\s([a-zA-Z][\w-]*):[\w-]+=/g)].map((m) => m[1]));
   used.delete('xmlns');
-  for (const p of used) assert.ok(root.includes(`xmlns:${p}=`), `${where}: prefix ${p}: used but not declared on <svg>`);
+  for (const p of used) assert.ok(root.has(p), `${where}: prefix ${p}: used but not declared on <svg>`);
 };
 
 const [fig, ax] = subplots();

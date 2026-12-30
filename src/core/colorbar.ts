@@ -1,10 +1,12 @@
 // matplotlib.colorbar.Colorbar's value geometry: where the N colour bands sit along the long axis, the view
 // limits, and how an axes fraction (extend tips, outline) maps to data. Pure; api.ts's Colorbar draws with it.
 import { exp, log10 } from './libm.ts';
-import { assertNever } from './types.ts';
+import { assertNever, type TwoSlope } from './types.ts';
+import { twoSlopeInverse } from './scale.ts';
 
 /** The norm a colorbar follows. 'log' is LogNorm (base 10): the long axis takes the norm's LogScale. */
 export type ColorbarNorm =
+  | TwoSlope
   | { readonly kind: 'linear'; readonly vmin: number; readonly vmax: number }
   | { readonly kind: 'log'; readonly vmin: number; readonly vmax: number };
 
@@ -14,7 +16,7 @@ export type ColorbarBands = {
   readonly edges: Float64Array;
   readonly colorAt: Float64Array;
   readonly lim: readonly [number, number];
-  readonly scale: 'linear' | 'log';
+  readonly scale: 'linear' | 'log' | TwoSlope;
 };
 
 const LN10 = Math.log(10);   // np.log(10)
@@ -30,6 +32,11 @@ const invLog = (t: number): number => exp(t * LN10);
  */
 export function colorbarBands(norm: ColorbarNorm, N: number): ColorbarBands {
   switch (norm.kind) {
+    case 'twoslope': {
+      const edges = Float64Array.from({ length: N + 1 }, (_, i) => twoSlopeInverse(norm, i / N));
+      const colorAt = Float64Array.from({ length: N }, (_, i) => (i + 0.5) / N);
+      return { edges, colorAt, lim: [norm.vmin, norm.vmax], scale: norm };
+    }
     case 'linear': {
       const lo = norm.vmin, span = norm.vmax - norm.vmin;
       const edges = new Float64Array(N + 1), colorAt = new Float64Array(N);
@@ -66,6 +73,7 @@ export function colorbarBands(norm: ColorbarNorm, N: number): ColorbarBands {
 /** Long-axis axes fraction → data under the bar's scale (extend tips and outline are drawn in axes coordinates). */
 export function colorbarAxesToData(bands: ColorbarBands, v: number): number {
   const [lo, hi] = bands.lim;
+  if (typeof bands.scale === 'object') return twoSlopeInverse(bands.scale, v);
   switch (bands.scale) {
     case 'linear': return lo + v * (hi - lo);
     case 'log': {

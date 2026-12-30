@@ -43,6 +43,7 @@ class LiveSpan implements SpanHandle {
   readonly name: string; readonly startMs: number;
   readonly attrs: Record<string, AttrValue>; readonly events: SpanEvent[] = [];
   status: Status = { kind: 'unset' };
+  ended = false;
   constructor(tracer: Tracer, traceId: string, parent: Option<string>, name: string, attrs: Attrs, startMs: number) {
     this.tracer = tracer; this.traceId = traceId; this.spanId = hex(8); this.parent = parent;
     this.name = name; this.startMs = startMs; this.attrs = { ...attrs };
@@ -63,6 +64,16 @@ export class Tracer {
   private finished: FinishedSpan[] = [];
   private stack: LiveSpan[] = [];
   private traceId = hex(16);
+  private writes: Promise<number> = Promise.resolve(0);
+  private readonly capacity: number;
+  private losses = 0;
+  private failures = 0;
+  constructor(capacity = 10000) {
+    if (!Number.isSafeInteger(capacity) || capacity <= 0) throw new RangeError('trace capacity must be a positive integer');
+    this.capacity = capacity;
+  }
+  /** Cumulative export failures and spans discarded at the queue limit. */
+  exportStats(): { dropped: number; failures: number } { return { dropped: this.losses, failures: this.failures }; }
 
   enable(): this { this.enabled = true; return this; }
   disable(): this { this.enabled = false; return this; }
@@ -91,14 +102,23 @@ export class Tracer {
     if (!this.enabled) return;
     this.startSpanAt(name, attrs, startMs).endAt(endMs);
   }
-  /** Run fn inside a span; exceptions are recorded and rethrown; the span always ends. */
+  /** Synchronous work only. Use traceAsync for an asynchronous request. */
   span<T>(name: string, attrs: Attrs, fn: (s: SpanHandle) => T): T {
     const s = this.startSpan(name, attrs);
     try { return fn(s); } catch (e) { s.recordException(e); throw e; } finally { s.end(); }
   }
+  /** Measure one asynchronous operation. Never leave its root on the shared synchronous stack across an await.
+   *  Use a separate Tracer per operation when collecting nested synchronous work. */
+  async traceAsync<T>(name: string, attrs: Attrs, fn: (s: SpanHandle) => Promise<T>): Promise<T> {
+    const s = this.enabled ? new LiveSpan(this, hex(16), none, name, attrs, now()) : NOOP;
+    try { return await fn(s); } catch (e) { s.recordException(e); throw e; } finally { s.end(); }
+  }
   finish(s: LiveSpan, endMs: number): void {
+    if (s.ended) return;
+    s.ended = true;
     const i = this.stack.lastIndexOf(s);
     if (i >= 0) this.stack.splice(i, 1);
+    if (this.finished.length >= this.capacity) { this.losses++; return; }
     this.finished.push({ traceId: s.traceId, spanId: s.spanId, parent: s.parent, name: s.name, startMs: s.startMs, endMs,
                          durationMs: endMs - s.startMs, attrs: s.attrs, events: s.events, status: s.status });
   }
@@ -109,13 +129,23 @@ export class Tracer {
     return { resourceSpans: [{ resource: { attributes: [otlpAttr('service.name', this.serviceName)] },
       scopeSpans: [{ scope: { name: 'mpl' }, spans: this.finished.map(otlpSpan) }] }] };
   }
-  /** Append one OTLP Span JSON per line (Node only); returns the count and clears. */
-  async flush(path: string): Promise<number> {
-    const spans = this.finished; this.clear();
-    if (spans.length === 0) return 0;
-    const fs = await import('node:fs/promises');
-    await fs.appendFile(path, spans.map((s) => JSON.stringify(otlpSpan(s))).join('\n') + '\n');
-    return spans.length;
+  /** Node-only at-least-once export. Serialize writers and remove only the acknowledged prefix.
+   *  A partial OS write can leave a truncated line. On retry deduplicate by (traceId, spanId). */
+  flush(path: string): Promise<number> {
+    const last = this.finished.at(-1);
+    const write = this.writes.then(async () => {
+      if (!last) return 0;
+      const count = this.finished.indexOf(last) + 1;
+      if (count === 0) return 0;
+      const queue = this.finished;
+      const payload = queue.slice(0, count).map((s) => JSON.stringify(otlpSpan(s))).join('\n') + '\n';
+      const fs = await import('node:fs/promises');
+      await fs.appendFile(path, payload);
+      queue.splice(0, count);
+      return count;
+    });
+    this.writes = write.catch(() => { this.failures++; return 0; });
+    return write;
   }
 }
 

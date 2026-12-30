@@ -35,6 +35,7 @@ for (const fonttype of ['path', 'none'] as const) {
   const whole = fig.toSVG();
   assert.equal([...fig.svgChunks()].join(''), whole, `svgChunks() equals toSVG() with svg.fonttype=${fonttype}`);
   const reader = fig.svgStream().getReader(), parts: Uint8Array[] = [];
+  // oxlint-disable-next-line no-await-in-loop -- consume this reader sequentially
   for (let r = await reader.read(); !r.done; r = await reader.read()) parts.push(r.value);
   assert.equal(new TextDecoder().decode(Buffer.concat(parts)), whole, `svgStream() equals toSVG() with svg.fonttype=${fonttype}`);
 }

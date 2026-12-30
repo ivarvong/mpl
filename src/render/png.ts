@@ -243,13 +243,11 @@ const rev = (code: number, len: number): number => { let r = 0; for (let i = 0; 
  */
 export const PNG_IDAT_PAYLOAD_MAX: number = (1 << 16) * 6 + 256;  // writeBlock reserve: TOK_BLOCK·6+8
 
-/** Reused across encodes: fixed cap so the bit writer never holds more than one IDAT payload. */
-const BITS_BUF = new Uint8Array(PNG_IDAT_PAYLOAD_MAX);
+/** Each encode owns the unfinished byte and bit accumulator across pulls. */
 class Bits {
-  buf = BITS_BUF; n = 0; acc = 0; cnt = 0;
+  readonly buf = new Uint8Array(PNG_IDAT_PAYLOAD_MAX); n = 0; acc = 0; cnt = 0;
   /** Instrumentation: high-water mark of complete bytes held (tests). */
   retainedHigh = 0;
-  reset(): void { this.buf = BITS_BUF; this.n = 0; this.acc = 0; this.cnt = 0; this.retainedHigh = 0; }
   put(v: number, len: number): void {
     this.acc |= v << this.cnt; this.cnt += len;
     while (this.cnt >= 8) {
@@ -288,7 +286,7 @@ class Bits {
     return this.takeBytes();
   }
 }
-const BITS = new Bits();
+
 
 /** Scratch for codeLengths: typed so unoptimized tiers do not box heap nodes. Sized for 286+285 internals. */
 const CL_F = new Float64Array(286), CL_W = new Float64Array(600), CL_P = new Int32Array(600), CL_H = new Int32Array(600), CL_USED = new Int32Array(286);
@@ -502,15 +500,17 @@ function emitTokens(bw: Bits, tok: Int32Array, a: number, b: number, ll: Uint8Ar
 
 /** Token stream → zlib (RFC 1950): header, dynamic blocks of 2^16 tokens, Adler-32 trailer. */
 function zlibFrom(tok: Int32Array, n: number, adler: number): Uint8Array {
-  const bw = BITS; bw.reset();
+  const bw = new Bits();
   bw.put(0x78, 8); bw.put(0x9c, 8);
   const PER = 1 << 16;                                             // tokens per Huffman block
   if (n === 0) { bw.put(1, 1); bw.put(1, 2); bw.put(0, 7); }      // empty: one fixed block holding only end-of-block
-  for (let a = 0; a < n; a += PER) writeBlock(bw, tok, a, Math.min(n, a + PER), a + PER >= n);
-  const body = bw.flush();
-  const out = new Uint8Array(body.length + 4);
-  out.set(body, 0); out.set(u32(adler), body.length);
-  return out;
+  const parts: Uint8Array[] = [];
+  for (let a = 0; a < n; a += PER) {
+    writeBlock(bw, tok, a, Math.min(n, a + PER), a + PER >= n);
+    if (a + PER < n) parts.push(bw.takeBytes());
+  }
+  parts.push(bw.flush(), u32(adler));
+  return concat(parts);
 }
 
 /**
@@ -556,7 +556,7 @@ const ADLER_SINGLES = 512;
 export const TOK_BLOCK: number = 1 << 16;
 
 /**
- * Module-pooled scratch retained across encodes (bytes). Independent of w·h.
+ * Per-encoder scratch including a conservative allowance for shared synchronous Huffman tables.
  * Includes the bit writer cap (one IDAT zlib payload) and both token blocks.
  * Intervals L/U grow with width — counted in pngPeakBytes via pngIntervalsBytes(w).
  */
@@ -564,7 +564,6 @@ export const PNG_SYNC_FIXED_SCRATCH_BYTES: number =
   2 * TOK_BLOCK * 4 +           // TOK_A + TOK_B
   (1 << 15) * 4 +               // TOK_HEAD
   PIX_RING * 4 +                // TOK_PREV
-  (1 << 15) * 4 +               // TOK_AGE
   2048 * 4 * 2 +                // Intervals L/U initial capacity
   PNG_IDAT_PAYLOAD_MAX +        // BITS_BUF — one in-flight zlib payload
   4 * 256 * 4 +                 // CRC4
@@ -592,7 +591,7 @@ export const PNG_ARRAYBUFFERS_BASELINE_BYTES: number = 256 * 1024;
  */
 export const PNG_PEAK_V8_RECLAIM_SLACK_BYTES: number = 1280 * 1024;
 
-/** Interval arrays L/U after ensure(w): 2 · (w+4) · 4 bytes. */
+/** Width-dependent space for L/U: 2 · (w+4) · 4 bytes. */
 export const pngIntervalsBytes = (w: number): number => 2 * (w + 4) * 4;
 
 /** Block-state bytes on a canvas of size w×h (Agg BLOCK=32). */
@@ -656,7 +655,6 @@ export const maxPngScaleForFigure = (widthIn: number, heightIn: number, dpi: num
 class Intervals {
   e: Int32Array; n = 0; k = 0;
   constructor(cap: number) { this.e = new Int32Array(cap); }
-  ensure(w: number): void { if (this.e.length < w + 4) this.e = new Int32Array(w + 4); }
   /** Pixels from x on that satisfy the predicate (x never decreases between rows' resets). */
   from(x: number): number {
     const e = this.e;
@@ -668,15 +666,6 @@ class Intervals {
 }
 
 const HBITS_TOK = 15, CHAIN = 4, RM = PIX_RING - 1;
-/** Pooled across encodes so a cold isolate pays once. head slots are tagged with TOK_EPOCH so a
- *  fresh encode does not fill 128 KiB with −1; unread slots from a prior encode are ignored. */
-const TOK_HEAD = new Int32Array(1 << HBITS_TOK), TOK_PREV = new Int32Array(PIX_RING);
-const TOK_AGE = new Int32Array(1 << HBITS_TOK);
-let TOK_EPOCH = 1;
-const TOK_L = new Intervals(2048), TOK_U = new Intervals(2048);
-/** Two fixed token blocks: `tok` is being filled; `held` is a full block waiting so BFINAL is correct. */
-const TOK_A = new Int32Array(TOK_BLOCK), TOK_B = new Int32Array(TOK_BLOCK);
-
 /** Common prefix of canvas bytes at a and b (same alignment mod 4), up to max. */
 function runBytes(px: Uint8Array, u: Int32Array, a: number, b: number, max: number): number {
   let l = 0;
@@ -710,42 +699,37 @@ const FK_HOLD = 0, FK_TAIL = 1, FK_EMPTY = 2;
 class ZlibEnc {
   readonly W: number; readonly H: number; readonly px: Uint8Array; readonly RB: number; readonly S: number;
   readonly nb: number; readonly mix: Uint8Array; readonly u: Int32Array; readonly blk: Int32Array;
-  readonly upOk: boolean; readonly epoch: number;
+  readonly upOk: boolean;
+  // Only synchronous, block-local Huffman scratch may be shared. No cursor, token,
+  // partial row, dictionary or bit writer can belong to two live readers.
+  readonly bits = new Bits();
+  readonly head = new Int32Array(1 << HBITS_TOK).fill(-1);
+  readonly prev = new Int32Array(PIX_RING);
+  readonly left: Intervals; readonly up: Intervals;
   /** The block being filled, and a full block held back so BFINAL lands on the right one. */
-  tok: Int32Array = TOK_A; nTok = 0; held: Int32Array = TOK_B; hasHeld = false;
+  tok = new Int32Array(TOK_BLOCK); nTok = 0; held = new Int32Array(TOK_BLOCK); hasHeld = false;
   y = 0; xb = 0; rowStarted = false;
   /** Adler-32 halves. */
   a = 1; b = 0;
   phase = PH_ROWS; flushKind = FK_HOLD; high = 0;
-  constructor(c: Canvas, epoch: number) {
+  constructor(c: Canvas) {
     this.W = c.w; this.H = c.h; this.px = c.px; this.RB = c.w * 4; this.S = this.RB + 1;
     this.nb = c.nb; this.mix = c.mix; this.u = c.i32; this.blk = c.blkI32;
-    this.upOk = this.S <= 32768; this.epoch = epoch;
-    // tok, held and hasHeld first change when a token block fills, part way into a cold isolate's first encode.
-    // V8 treats a field as constant until then, and code optimized on that assumption is thrown away when it
-    // changes; a second store here marks them variable before anything is optimized.
-    this.tok = TOK_B; this.tok = TOK_A; this.held = TOK_A; this.held = TOK_B; this.hasHeld = true; this.hasHeld = false;
+    this.upOk = this.S <= 32768;
+    const capacity = Math.max(2048, c.w + 4);
+    this.left = new Intervals(capacity);
+    this.up = new Intervals(capacity);
+    this.bits.put(0x78, 8); this.bits.put(0x9c, 8);
   }
-  retainedHigh(): number { return Math.max(this.high, BITS.retainedHigh); }
-}
-
-function zlibEncoder(c: Canvas): ZlibEnc {
-  let epoch = TOK_EPOCH + 1;
-  if (epoch > 0x7fffffff) { TOK_AGE.fill(0); epoch = 1; }
-  TOK_EPOCH = epoch;
-  TOK_L.ensure(c.w); TOK_U.ensure(c.w);
-  const bw = BITS; bw.reset();
-  bw.put(0x78, 8); bw.put(0x9c, 8);
-  return new ZlibEnc(c, epoch);
+  retainedHigh(): number { return Math.max(this.high, this.bits.retainedHigh); }
 }
 
 /** Called when e.tok is full: Huffman-codes the held block if there is one (true: take an IDAT), holds this one. */
 function rotateTok(e: ZlibEnc): boolean {
   const full = e.tok;
   let coded = false;
-  if (e.hasHeld) { writeBlock(BITS, e.held, 0, TOK_BLOCK, false); coded = true; }
-  e.held = full; e.hasHeld = true;
-  e.tok = full === TOK_A ? TOK_B : TOK_A; e.nTok = 0;
+  if (e.hasHeld) { writeBlock(e.bits, e.held, 0, TOK_BLOCK, false); coded = true; }
+  e.tok = e.held; e.held = full; e.hasHeld = true; e.nTok = 0;
   return coded;
 }
 
@@ -756,14 +740,14 @@ function rotateTok(e: ZlibEnc): boolean {
  */
 function startRow(e: ZlibEnc, y: number): void {
   leftIntervals(e, y);
-  if (y > 0) upIntervals(e, y); else { TOK_U.n = 0; TOK_U.k = 0; }
+  if (y > 0) upIntervals(e, y); else { e.up.n = 0; e.up.k = 0; }
   adlerRow(e, y);
 }
 
 /** [start, end) pixels of row y equal to their left neighbour, from the block state and mixed blocks' pixels. */
 function leftIntervals(e: ZlibEnc, y: number): void {
   const W = e.W, nb = e.nb, mix = e.mix, blk = e.blk, u = e.u;
-  const row = y * W, brow = y * nb, le = TOK_L.e;
+  const row = y * W, brow = y * nb, le = e.left.e;
   let ln = 0, lo = -1, last = u[row];
   for (let j = 0; j < nb; j++) {
     const bs = j << BLOCK_SHIFT, be = Math.min(bs + BLOCK, W), bi = brow + j;
@@ -788,13 +772,13 @@ function leftIntervals(e: ZlibEnc, y: number): void {
     }
   }
   if (lo >= 0) { le[ln++] = lo; le[ln++] = W; }
-  TOK_L.n = ln; TOK_L.k = 0;
+  e.left.n = ln; e.left.k = 0;
 }
 
 /** [start, end) pixels of row y (> 0) equal to the pixel above. */
 function upIntervals(e: ZlibEnc, y: number): void {
   const W = e.W, nb = e.nb, mix = e.mix, blk = e.blk, u = e.u;
-  const row = y * W, brow = y * nb, ue = TOK_U.e;
+  const row = y * W, brow = y * nb, ue = e.up.e;
   let un = 0, uo = -1;
   for (let j = 0; j < nb; j++) {
     const bs = j << BLOCK_SHIFT, bi = brow + j;
@@ -816,12 +800,12 @@ function upIntervals(e: ZlibEnc, y: number): void {
     }
   }
   if (uo >= 0) { ue[un++] = uo; ue[un++] = W; }
-  TOK_U.n = un; TOK_U.k = 0;
+  e.up.n = un; e.up.k = 0;
 }
 
 /** Row y's filter byte (0) and pixels into the Adler-32 halves: runs from the left intervals in O(1), singles per pixel. */
 function adlerRow(e: ZlibEnc, y: number): void {
-  const W = e.W, px = e.px, row = y * W, le = TOK_L.e, ln = TOK_L.n;
+  const W = e.W, px = e.px, row = y * W, le = e.left.e, ln = e.left.n;
   let a = modA(e.a), b = modA(e.b + a), pending = 0;
   for (let k = 0, x = 0; x < W;) {
     const s0 = k < ln ? le[k] - 1 : W;
@@ -860,11 +844,11 @@ function encodeRows(e: ZlibEnc): boolean {
  * encodeRow small enough for V8's optimizing compiler to build quickly.
  */
 function chainMatch(e: ZlibEnc, y: number, xb: number, pb: number, max: number, packed: number): number {
-  const W = e.W, px = e.px, u = e.u, RB = e.RB, S = e.S, epoch = e.epoch, head = TOK_HEAD, prev = TOK_PREV;
+  const W = e.W, px = e.px, u = e.u, RB = e.RB, S = e.S, head = e.head, prev = e.prev;
   let best = packed & 511, dist = packed >>> 9;
   const p = pb >> 2;
   const hh = Math.imul(u[p], 0x9e3779b1) >>> (32 - HBITS_TOK);
-  let j = TOK_AGE[hh] === epoch ? head[hh] : -1, chain = CHAIN;
+  let j = head[hh], chain = CHAIN;
   while (j >= 0 && chain-- > 0 && p - j <= RM) {
     const qy = (j / W) | 0, qxb = (j - qy * W) * 4, bd = (y - qy) * S + xb - qxb;
     if (bd > 32768) break;
@@ -887,8 +871,8 @@ function chainMatch(e: ZlibEnc, y: number, xb: number, pb: number, max: number, 
  * block rotation (rare, and a call) to the caller keeps this loop free of paths that have never run.
  */
 function encodeRow(e: ZlibEnc): void {
-  const W = e.W, px = e.px, u = e.u, RB = e.RB, S = e.S, upOk = e.upOk, epoch = e.epoch, y = e.y;
-  const head = TOK_HEAD, prev = TOK_PREV, age = TOK_AGE, L = TOK_L, U = TOK_U;
+  const W = e.W, px = e.px, u = e.u, RB = e.RB, S = e.S, upOk = e.upOk, y = e.y;
+  const head = e.head, prev = e.prev, L = e.left, U = e.up;
   let xb = e.xb, nTok = e.nTok;
   const tok = e.tok, rowB = y * RB;
   while (xb < RB && nTok < TOK_BLOCK) {
@@ -908,14 +892,14 @@ function encodeRow(e: ZlibEnc): void {
       const p0 = (rowB + ((xb + 3) & ~3)) >> 2, p1 = (pb + best) >> 2;
       for (let p = best <= 32 ? p0 : Math.max(p0, p1 - 2); p < p1; p++) {
         const h = Math.imul(u[p], 0x9e3779b1) >>> (32 - HBITS_TOK);
-        prev[p & RM] = age[h] === epoch ? head[h] : -1; head[h] = p; age[h] = epoch;
+        prev[p & RM] = head[h]; head[h] = p;
       }
       xb += best;
     } else {
       tok[nTok++] = px[pb];
       if ((xb & 3) === 0) {
         const p = pb >> 2, h = Math.imul(u[p], 0x9e3779b1) >>> (32 - HBITS_TOK);
-        prev[p & RM] = age[h] === epoch ? head[h] : -1; head[h] = p; age[h] = epoch;
+        prev[p & RM] = head[h]; head[h] = p;
       }
       xb++;
     }
@@ -925,8 +909,8 @@ function encodeRow(e: ZlibEnc): void {
 
 /** The coded bytes as one IDAT chunk (single allocation, no intermediate payload copy). */
 function takeIdat(e: ZlibEnc): Uint8Array {
-  const out = BITS.takeIdatChunk();
-  if (BITS.retainedHigh > e.high) e.high = BITS.retainedHigh;
+  const out = e.bits.takeIdatChunk();
+  if (e.bits.retainedHigh > e.high) e.high = e.bits.retainedHigh;
   // retained encoded bytes ≤ zlib payload (= chunk length − 12)
   if (out.length - 12 > e.high) e.high = out.length - 12;
   return out;
@@ -936,7 +920,7 @@ function takeIdat(e: ZlibEnc): Uint8Array {
 function adlerIdat(e: ZlibEnc): Uint8Array {
   const a = modA(e.a), b = modA(e.b);
   const adler = ((b << 16) | a) >>> 0;
-  const tail = BITS.flush(); // complete bytes; writer empty
+  const tail = e.bits.flush(); // complete bytes; writer empty
   const n = tail.length + 4;
   const out = new Uint8Array(12 + n);
   out[0] = (n >>> 24) & 255; out[1] = (n >>> 16) & 255; out[2] = (n >>> 8) & 255; out[3] = n & 255;
@@ -965,21 +949,21 @@ function pullIdat(e: ZlibEnc): Option<Uint8Array> {
       case PH_ADLER: e.phase = PH_DONE; return some(adlerIdat(e));
       case PH_FLUSH:
         if (e.flushKind === FK_HOLD && e.hasHeld && e.nTok > 0) {
-          writeBlock(BITS, e.held, 0, TOK_BLOCK, false); e.hasHeld = false;
+          writeBlock(e.bits, e.held, 0, TOK_BLOCK, false); e.hasHeld = false;
           e.flushKind = FK_TAIL;
           return some(takeIdat(e));
         }
         if (e.flushKind === FK_HOLD && e.hasHeld) {
-          writeBlock(BITS, e.held, 0, TOK_BLOCK, true); e.hasHeld = false;
+          writeBlock(e.bits, e.held, 0, TOK_BLOCK, true); e.hasHeld = false;
           e.phase = PH_ADLER;
           return some(takeIdat(e));
         }
         if (e.flushKind === FK_TAIL || e.nTok > 0) {
-          writeBlock(BITS, e.tok, 0, e.nTok, true); e.nTok = 0;
+          writeBlock(e.bits, e.tok, 0, e.nTok, true); e.nTok = 0;
           e.phase = PH_ADLER;
           return some(takeIdat(e));
         }
-        BITS.put(1, 1); BITS.put(1, 2); BITS.put(0, 7);
+        e.bits.put(1, 1); e.bits.put(1, 2); e.bits.put(0, 7);
         e.phase = PH_ADLER;
         return some(takeIdat(e));
       case PH_ROWS:
@@ -1004,7 +988,7 @@ export function encodePNGSync(c: Canvas, opts: PngSyncOptions = RGBA): Uint8Arra
     // Single IDAT: same zlib stream as pngStreamSync (payloads concat-identical), but one
     // chunk so SVG data-URIs / toPNGSync stay byte-identical to the pre-streaming encoder.
     // Workers that need O(1) retained output use pngStreamSync (multi-IDAT).
-    const enc = zlibEncoder(c);
+    const enc = new ZlibEnc(c);
     const zParts: Uint8Array[] = [];
     let zBytes = 0, nPull = 0;
     for (;;) {
@@ -1037,16 +1021,17 @@ export function pngStreamSync(c: Canvas, opts: PngSyncOptions = RGBA): ReadableS
     const body = encodePNGSync(c, opts);
     return new ReadableStream({ start(ctl) { ctl.enqueue(body); ctl.close(); } });
   }
-  let state: 'head' | 'body' | 'end' | 'done' = 'head';
+  let state: 'head' | 'body' | 'done' = 'head';
   let enc: Option<ZlibEnc> = none;
   let nIdat = 0;
   return new ReadableStream({
+    cancel() { enc = none; state = 'done'; },
     pull(ctl) {
       switch (state) {
         case 'head':
           return tracer.span('png.stream.head', { w: c.w, h: c.h }, () => {
             ctl.enqueue(header(c.w, c.h, c.dpi));
-            enc = some(zlibEncoder(c));
+            enc = some(new ZlibEnc(c));
             state = 'body';
           });
         case 'body': {
@@ -1061,16 +1046,12 @@ export function pngStreamSync(c: Canvas, opts: PngSyncOptions = RGBA): ReadableS
               return;
             }
             sp.setAttribute('nIdat', nIdat);
-            ctl.enqueue(IEND);
+            enc = none;
+            ctl.enqueue(IEND.slice());
             state = 'done';
             ctl.close();
           });
         }
-        case 'end':
-          ctl.enqueue(IEND);
-          state = 'done';
-          ctl.close();
-          return;
         case 'done':
           ctl.close();
           return;

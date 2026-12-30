@@ -16,6 +16,8 @@ rendering — its layout, tickers, text and its Agg rasterizer — that runs in 
 </p>
 <p align="center"><sub>One mpljs figure, six Axes (<a href="scripts/readme_images.ts"><code>scripts/readme_images.ts</code></a>), in the bundled <code>pro-slate</code> and <code>pro-dark</code> themes.</sub></p>
 
+See the [qualification guide](docs/assurance.md) for offline packaging and release checks.
+
 ## Same code, same pixels
 
 **matplotlib 3.11.2**, Python:

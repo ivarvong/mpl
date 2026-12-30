@@ -4,6 +4,7 @@
 // viridis; mpl/core registers nothing — pass every pack you need to registerColormaps().
 import { CMAP_NAMES } from './data/colormaps.ts';
 import { log10 } from './libm.ts';
+import { twoSlopeForward } from './scale.ts';
 import { isPlainObject, lookup, prop } from './std.ts';
 import type { Option, Paint, Result, Rgb } from './types.ts';
 import { assertNever, err, none, ok, some } from './types.ts';
@@ -280,21 +281,22 @@ export function autoscaleNorm(n: Norm, data: ArrayLike<number>): Norm {
   }
 }
 
-/** The norm's vmin/vmax with any missing (NaN) one taken from the data (Normalize/LogNorm.autoscale_None):
- *  finite values, and for LogNorm only positive ones. A LogNorm with no positive data throws. */
-export function normLimits(n: Norm, data: ArrayLike<number>): readonly [number, number] {
+// Resolve once before recording an artist. Mapping and colorbar geometry consume this same norm.
+export function resolveNorm(n: Norm, data: ArrayLike<number>): Norm {
   const filled = autoscaleNorm(n, data);
-  switch (filled.kind) {
-    case 'linear': return [filled.vmin, filled.vmax];
-    case 'log': {
-      if (!(filled.vmin > 0) || !(filled.vmax > 0)) {
-        throw new RangeError(`LogNorm: vmin and vmax must be positive (data has no positive values or a limit is <= 0), got vmin=${filled.vmin}, vmax=${filled.vmax}`);
-      }
-      return [filled.vmin, filled.vmax];
-    }
-    case 'twoslope': return [filled.vmin, filled.vmax];
-    default: return assertNever(filled);
+  if (filled.kind === 'log' && (!(filled.vmin > 0) || !(filled.vmax > 0))) {
+    throw new RangeError('LogNorm: vmin and vmax must be positive');
   }
+  if (filled.kind === 'twoslope' && !(filled.vmin < filled.vcenter && filled.vcenter < filled.vmax)) {
+    throw new RangeError('vmin, vcenter, and vmax must be in ascending order');
+  }
+  if (!(filled.vmin <= filled.vmax)) throw new RangeError('vmin must be less than or equal to vmax');
+  return filled;
+}
+
+export function normLimits(n: Norm, data: ArrayLike<number>): readonly [number, number] {
+  const { vmin, vmax } = resolveNorm(n, data);
+  return [vmin, vmax];
 }
 
 export function applyNorm(n: Norm, xs: ArrayLike<number>, out: Float64Array): Float64Array {
@@ -338,8 +340,7 @@ export function applyNorm(n: Norm, xs: ArrayLike<number>, out: Float64Array): Fl
         if (clip) v = v < vmin ? vmin : v > vmax ? vmax : v;
         if (v < vmin) out[i] = -Infinity;
         else if (v > vmax) out[i] = Infinity;
-        else if (v < vcenter) out[i] = 0.5 * (v - vmin) / (vcenter - vmin);
-        else out[i] = 0.5 + 0.5 * (v - vcenter) / (vmax - vcenter);
+        else out[i] = twoSlopeForward(n, v);
       }
       return out;
     }
@@ -375,6 +376,11 @@ export function parseNormKw(opts: {
   // a missing vmin/vmax is NaN here and autoscales from the data's positive values (LogNorm.autoscale_None)
   if (n === 'log') return ok(logNorm(vmin, vmax, false));
   if (isPlainObject(n)) {
+    if (opts.vmin.kind === 'some' || opts.vmax.kind === 'some') return err('Provide vmin and vmax in the norm object only');
+    for (const key of ['vmin', 'vmax', 'vcenter']) {
+      const p = prop(n, key);
+      if (p.kind === 'some' && !Number.isFinite(p.value)) return err(key + ' must be a finite number');
+    }
     const kindO = prop(n, 'kind');
     const kind = kindO.kind === 'some' ? kindO.value : 'linear';
     const numProp = (k: string): Option<number> => {
@@ -382,6 +388,7 @@ export function parseNormKw(opts: {
       return p.kind === 'some' && typeof p.value === 'number' ? some(p.value) : none;
     };
     const clipP = prop(n, 'clip');
+    if (clipP.kind === 'some' && typeof clipP.value !== 'boolean') return err('norm clip must be a boolean');
     const clip = clipP.kind === 'some' && clipP.value === true;
     const lo = numProp('vmin'); const hi = numProp('vmax');
     if (kind === 'linear') return ok(normalize(lo.kind === 'some' ? lo.value : vmin, hi.kind === 'some' ? hi.value : vmax, clip));

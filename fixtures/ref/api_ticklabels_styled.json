@@ -211,5 +211,78 @@
     "offset": ""
    }
   }
+ ],
+ "figaxes": [
+  {
+   "xlim": [
+    -0.1,
+    2.1
+   ],
+   "ylim": [
+    -0.1,
+    2.1
+   ],
+   "xticks": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "yticks": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "xticklabels": [
+    "a",
+    "b",
+    "c"
+   ],
+   "yticklabels": [
+    "low",
+    "mid",
+    "high"
+   ],
+   "xoffset": "",
+   "yoffset": "",
+   "legend": null,
+   "x": {
+    "lim": [
+     -0.1,
+     2.1
+    ],
+    "ticks": [
+     0.0,
+     1.0,
+     2.0
+    ],
+    "labels": [
+     "a",
+     "b",
+     "c"
+    ],
+    "minor": [],
+    "minorlabels": [],
+    "offset": ""
+   },
+   "y": {
+    "lim": [
+     -0.1,
+     2.1
+    ],
+    "ticks": [
+     0.0,
+     1.0,
+     2.0
+    ],
+    "labels": [
+     "low",
+     "mid",
+     "high"
+    ],
+    "minor": [],
+    "minorlabels": [],
+    "offset": ""
+   }
+  }
  ]
 }

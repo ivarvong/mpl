@@ -161,12 +161,10 @@ function peakMemorySection(): string {
   const scratchKiB = Math.round(PNG_SYNC_FIXED_SCRATCH_BYTES / 1024);
   const idatKiB = Math.round(PNG_IDAT_CHUNK_MAX / 1024);
   const prose =
-    'Streaming RGBA encode peak is bounded by `pngPeakBytes(w, h)` (canvas + fixed scratch ' +
+    'For each independent streaming RGBA encoder the memory estimate is given by `pngPeakBytes(w, h)` (canvas + fixed scratch ' +
     `(~${scratchKiB} KiB) + ≤ one IDAT chunk (~${idatKiB} KiB) + a measured Node/V8 ` +
-    `arrayBuffers baseline of ${baselineKiB} KiB). Workers enforce \`PNG_PEAK_BUDGET_BYTES\` ` +
-    `(${budgetMiB} MB) before allocating the canvas so \`@2x\`/\`@3x\` of a large 1× figure ` +
-    'return 400 rather than OOM. Helpers: `pngPeakFitsBudget(w, h)`, ' +
-    '`maxPngScaleForFigure(widthIn, heightIn, dpi)`.';
+    `arrayBuffers baseline of ${baselineKiB} KiB). Add the estimates of simultaneous encoders and budget separately for queued output and delayed garbage collection. ` +
+    `Use \`pngPeakFitsBudget(w, h)\` or \`maxPngScaleForFigure(widthIn, heightIn, dpi)\` to check the per-image budget of ${budgetMiB} MiB before allocation.`;
   return [
     '### PNG peak memory (`pngPeakBytes`, `PNG_PEAK_BUDGET_BYTES`)',
     '',
@@ -178,7 +176,13 @@ function peakMemorySection(): string {
 
 /** Figure API section with the PNG peak-memory note inserted after `toPNGSync`. */
 function figureSection(): string {
-  const body = section('Figure', 'Create one with `subplots()` or `new Figure({ style, rc, figsize, dpi })`.');
+  const body = section('Figure', [
+    'Create one with `subplots()` or `new Figure({ style, rc, figsize, dpi })`.',
+    'Read `fig.diagnostics` after rendering for missing glyph and tight-layout diagnostics. An axis index of -1 indicates the whole figure.',
+    'Set `fig.strictRendering = true` to reject those diagnostics and non-finite output geometry before delivery. To require specific axis labels, including units, set `fig.expectedAxisLabels = [{ axis: 0, x: "UTC", y: "Voltage (V)" }]`.',
+    'The default interactive sidecar samples large series. For every visible observation, register `fullSidecar` from `mpl/annotate` in place of `sidecar`. Account for proportional memory use and disclosure of the embedded data. Numeric metadata retains full precision. Tooltip text is formatted for display.',
+    'A colorbar requires distinct bounds. Give constant inputs an explicit valid range. Boxplot whiskers accept a nonnegative multiplier or two ordered percentiles from 0 through 100.',
+  ].join('\n\n'));
   const next = '### `Figure.pngStream(kwargs?)`';
   const j = body.indexOf(next);
   if (j < 0) throw new Error('Figure.pngStream anchor missing in generated docs');
@@ -204,7 +208,7 @@ export function render(): string {
   ].join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   const md = render();
   if (process.argv.includes('--check')) {
     if (readFileSync(OUT, 'utf8') !== md) { console.log('docs/api.md is stale: run node scripts/gen_api_docs.ts'); process.exitCode = 1; }

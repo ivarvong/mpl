@@ -235,7 +235,7 @@ def run_case(base_name, style, rc, calls, dpi):
         # meta at figure dpi (default); PNG at savefig dpi
         fig.canvas.draw()
         recs = [record(a, fig) for a in axes]
-        rec = dict(spec=calls, style=style, rc=rc, png_dpi=dpi, **recs[0], axes=recs)
+        rec = dict(spec=calls, style=style, rc=rc, png_dpi=dpi, **recs[0], axes=recs, figaxes=[record(a, fig) for a in fig.axes])
         fig.savefig(os.path.join(OUT, f"{name}.svg"))
         fig.savefig(os.path.join(OUT, f"{name}.png"), dpi=dpi)
         with open(os.path.join(OUT, f"{name}.json"), "w") as f:

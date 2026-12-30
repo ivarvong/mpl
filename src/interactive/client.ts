@@ -15,7 +15,7 @@
 export type AxisInfo = { readonly s: string; readonly lim: readonly [number, number]; readonly b: number; readonly names: readonly string[]; readonly px: number; readonly g: number; readonly t: string; readonly step: number; readonly fixed: boolean; readonly tk: readonly (readonly [number, string])[] };
 /** One artist: its kind, label, colour and points (data `d` and pixel `p`, flat x/y pairs), as the sidecar has them. */
 export type ArtistInfo = {
-  readonly i: number; readonly k: string; readonly l: string; readonly c: string; readonly s: string; readonly ds: string;
+  readonly n: number; readonly i: number; readonly k: string; readonly l: string; readonly c: string; readonly s: string; readonly ds: string;
   readonly d: readonly number[]; readonly p: readonly number[]; readonly b: readonly number[]; readonly r: number;
 };
 export type AxesInfo = {
@@ -37,12 +37,19 @@ const num = (v: unknown, d: number): number => (typeof v === 'number' ? v : d);
 /** A sidecar axis' fixed tick labels: [loc, text] pairs. Bad rows are dropped. */
 const tickLabels = (v: unknown): readonly (readonly [number, string])[] =>
   (Array.isArray(v) ? v.flatMap((r): (readonly [number, string])[] => (Array.isArray(r) && typeof r[0] === 'number' && typeof r[1] === 'string' ? [[r[0], r[1]]] : [])) : []);
-/** The fixed label of a tick exactly at v (within rounding of the sidecar's numbers), or '': the axis shows nothing there. */
-const tickLabelAt = (tk: readonly (readonly [number, string])[], v: number): string =>
-  tk.reduce((found, [loc, text]) => (found === '' && Math.abs(loc - v) <= 1e-9 * Math.max(1, Math.abs(loc)) ? text : found), '');
+/** Choose only a unique, roundoff-close tick, never a nearby value on a large-offset axis. */
+export function tickLabelAt(tk: readonly (readonly [number, string])[], v: number): string {
+  let best = Infinity, second = Infinity, label = '';
+  for (const [loc, text] of tk) {
+    const d = Math.abs(loc - v);
+    if (d < best) { second = best; best = d; label = text; }
+    else if (d < second) second = d;
+  }
+  return best < second && best <= 4 * Number.EPSILON * Math.abs(v) ? label : '';
+}
 
 function axisOf(o: unknown, px: number): AxisInfo {
-  const lim = nums(field(o, 'lim')), b = field(o, 'b'), names = field(o, 'names'), g = field(o, 'g');
+  const lim = nums(field(o, 'lim')), b = field(o, field(o, 's') === 'twoslope' ? 'mid' : 'b'), names = field(o, 'names'), g = field(o, 'g');
   return { s: str(field(o, 's'), 'linear'), lim: [lim[0] || 0, lim.length > 1 ? lim[1] : 1], b: typeof b === 'number' ? b : 10,
            names: Array.isArray(names) ? names.map((n) => String(n)) : [], px, g: typeof g === 'number' && Object.hasOwn(Object(o), 'g') ? g : -1, t: str(field(o, 't')), step: 0, fixed: Array.isArray(field(o, 'tk')), tk: tickLabels(field(o, 'tk')) };
 }
@@ -56,7 +63,7 @@ export function parseSidecar(text: string): AxesInfo {
   return {
     box, x: axisOf(field(j, 'x'), box[2] - box[0]), y: axisOf(field(j, 'y'), box[3] - box[1]), cb: field(j, 'cb') === 1,
     a: (Array.isArray(arts) ? arts : []).map((o: unknown, i): ArtistInfo => ({
-      i, k: str(field(o, 'k')), l: str(field(o, 'l')), c: str(field(o, 'c'), 'currentColor'), s: str(field(o, 's'), 'xy'), ds: str(field(o, 'ds')),
+      i, n: num(field(o, 'n'), 0), k: str(field(o, 'k')), l: str(field(o, 'l')), c: str(field(o, 'c'), 'currentColor'), s: str(field(o, 's'), 'xy'), ds: str(field(o, 'ds')),
       d: nums(field(o, 'd')), p: nums(field(o, 'p')), b: nums(field(o, 'b')), r: num(field(o, 'r'), 0),
     })),
     lg: (Array.isArray(lg) ? lg : []).map(nums).filter((e) => e.length === 5), ti: str(field(j, 'ti')),
@@ -64,8 +71,13 @@ export function parseSidecar(text: string): AxesInfo {
 }
 
 // ---------------------------------------------------------------- data <-> pixel (the inverse of core/frame.ts)
-const fwd = (a: AxisInfo, v: number): number => (a.s === 'log' ? Math.log(v) / Math.log(a.b) : v);
-const inv = (a: AxisInfo, v: number): number => (a.s === 'log' ? a.b ** v : v);
+// For a two-slope colorbar b holds the center instead of a log base.
+const fwd = (a: AxisInfo, v: number): number => a.s === 'twoslope'
+  ? (v - a.b) / (v < a.b ? a.b - a.lim[0] : a.lim[1] - a.b)
+  : a.s === 'log' ? Math.log(v) / Math.log(a.b) : v;
+const inv = (a: AxisInfo, v: number): number => a.s === 'twoslope'
+  ? a.b + v * (v < 0 ? a.b - a.lim[0] : a.lim[1] - a.b)
+  : a.s === 'log' ? a.b ** v : v;
 
 /** A pixel (SVG user units, y down) to data on one axis of an Axes. */
 export function pixelToData(ax: AxesInfo, which: 'x' | 'y', p: number): number {
@@ -115,6 +127,7 @@ export function formatValue(v: number, a: AxisInfo, _which: 'x' | 'y', exact: bo
   const res = Math.abs(a.lim[1] - a.lim[0]) / Math.max(a.px, 1);
   if (a.s === 'date') return formatDate(v, a, exact && a.step > 0 ? a.step : res);
   if (a.s === 'cat') { const n = a.names[Math.round(v)]; if (typeof n === 'string' && (exact || Math.abs(v - Math.round(v)) < 0.5)) return n; }
+  if ((v !== 0 && Math.abs(v) < 1e-10) || (exact && Math.abs(v) >= 1e9)) return String(v);
   if (a.s === 'log') return Math.abs(v) >= 100 ? String(Math.round(v)) : String(Number(v.toPrecision(3)));
   const axis = Math.ceil(-Math.log10(res));
   if (!exact) return trim(v.toFixed(Math.min(12, Math.max(0, axis))));
@@ -122,23 +135,18 @@ export function formatValue(v: number, a: AxisInfo, _which: 'x' | 'y', exact: bo
 }
 
 const steps = new WeakMap<ArtistInfo, number>();
-/** The resolution a series' dates actually have, in days: the coarsest of day / minute / second that every point sits on
- *  (the sidecar keeps 12 significant digits, so a date number is only good to ~5 ms), month or year when every point is
- *  the first of one; irregular sub-second stamps count at their spacing, or a pixel. */
-function dateStep(art: ArtistInfo, o: number, a: AxisInfo): number {
+// Infer date display resolution from exact UTC milliseconds across the retained samples.
+function dateStep(art: ArtistInfo, o: number): number {
   const memo = steps.get(art);
   if (typeof memo === 'number') return memo;
-  const vs = art.d.filter((_, i) => i % 2 === o);
-  const on = (u: number): boolean => vs.every((v) => Math.abs(v / u - Math.round(v / u)) * u <= 5 * 10 ** (Math.floor(Math.log10(Math.abs(v) || 1)) - 11));
-  const dates = vs.map((v) => new Date(Math.round(v) * 864e5));
-  let r = SEC / 100;
-  if (on(1)) r = vs.length > 1 && dates.every((d) => d.getUTCDate() === 1) ? (dates.every((d) => d.getUTCMonth() === 0) ? 365 : 30) : 1;
-  else if (on(MIN)) r = MIN;
-  else if (on(SEC)) r = SEC;
-  else {
-    const span = Math.max(...vs) - Math.min(...vs), gap = vs.length > 1 ? span / (vs.length - 1) : Infinity;
-    r = Math.max(r, Math.min(gap, Math.abs(a.lim[1] - a.lim[0]) / Math.max(a.px, 1)));
-  }
+  const dates = art.d.filter((_, i) => i % 2 === o).map((v) => new Date(Math.round(v * 864e5)));
+  const on = (ms: number): boolean => dates.every((d) => d.getTime() % ms === 0);
+  let r = SEC / 1000;
+  if (on(864e5)) r = dates.length > 1 && dates.every((d) => d.getUTCDate() === 1) ? (dates.every((d) => d.getUTCMonth() === 0) ? 365 : 30) : 1;
+  else if (on(60000)) r = MIN;
+  else if (on(1000)) r = SEC;
+  else if (on(100)) r = SEC / 10;
+  else if (on(10)) r = SEC / 100;
   steps.set(art, r);
   return r;
 }
@@ -405,7 +413,7 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
       // barh: the value is along x and the position along y; everything else the other way round
       const horiz = art.s === 'y', V = horiz ? owner.info.x : owner.info.y, P = horiz ? owner.info.y : owner.info.x, vw = horiz ? 'x' : 'y', pw = horiz ? 'y' : 'x';
       const val = art.d[2 * j + (horiz ? 0 : 1)], base = art.b.length > 0 ? art.b[j] : 0;
-      const pos = P.s === 'date' ? { ...P, step: dateStep(art, horiz ? 1 : 0, P) } : P;
+      const pos = P.s === 'date' ? { ...P, step: dateStep(art, horiz ? 1 : 0) } : P;
       // the unit from the value axis' label, else from the title ("API latency (ms, log)")
       const custom = format !== formatValue, vu = unitOf(V.t !== '' ? V.t : owner.info.ti), pu = unitOf(P.t);
       const head = html('div'), sw = html('i');
@@ -424,6 +432,7 @@ function wireContent(svg: SVGSVGElement, tip: Tip, offs: Map<number, Set<number>
       const fixedAxis = !custom && P.fixed, onTick = fixedAxis ? tickLabelAt(P.tk, art.d[2 * j + (horiz ? 1 : 0)]) : '';
       const under = fixedAxis && onTick === '' ? [] : [fixedAxis ? onTick : custom || P.s === 'date' || P.s === 'cat' ? px1 : glue(px1, pu.plain)];
       if (stacked) under.push(`${custom ? format(val, V, vw, true, svg) : glue(format(val, V, vw, true, svg), vu.plain)} total`);
+      if (art.n > 0) under.push(`sampled ${art.d.length / 2} of ${art.n}`);
       if (under.length > 0) rows.push(html('small', under.join(' · ')));
       // only series in the Axes under the pointer (twins included) give way to the hovered one: other panels stay as they are
       for (const a of here) for (const [i, es] of a.groups) {

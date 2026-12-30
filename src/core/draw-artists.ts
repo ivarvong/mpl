@@ -12,7 +12,7 @@ import type { ArrowPiece } from './arrow.ts';
 import { arrowExtents, styledArrowPaths, yaArrowPath } from './arrow.ts';
 import { lookup } from './std.ts';
 import { forward, forwardAll, inverse } from './scale.ts';
-import { applyNorm, autoscaleNorm, getColormap, logNorm, mapBytes, normalize, requireColormapRgba } from './colormap.ts';
+import { applyNorm, getColormap, mapBytes, requireColormapRgba } from './colormap.ts';
 import {
   type Aff, interpolationStage, resampleAffineFloat, resampleAffineRgba,
   resolveInterp, UnsupportedInterpolationError,
@@ -280,6 +280,7 @@ export function drawBar(a: BarArtist, f: Frame, k: number, clip: Clip, span: Spa
   const boxes: Box[] = [];
   for (let i = 0; i < a.x.length; i++) {
     const xa = tx(f, a.x[i]), xb = tx(f, a.x[i] + a.w[i]), ya = ty(f, a.y[i]), yb = ty(f, a.y[i] + a.h[i]);
+    if (!(Number.isFinite(xa) && Number.isFinite(xb) && Number.isFinite(ya) && Number.isFinite(yb))) continue;
     boxes.push({ x0: Math.min(xa, xb), x1: Math.max(xa, xb), y0: f.Hg - Math.max(ya, yb), y1: f.Hg - Math.min(ya, yb) });
     const x0 = snapIf(f.snap, Math.min(xa, xb), lw), x1 = snapIf(f.snap, Math.max(xa, xb), lw);
     const y0 = snapIf(f.snap, Math.min(ya, yb), lw), y1 = snapIf(f.snap, Math.max(ya, yb), lw);
@@ -614,8 +615,7 @@ export function drawImage(a: ImageArtist, f: Frame, clip: Clip): Drawn {
   const cmapR = getColormap(a.cmapName);
   if (!cmapR.ok) return { nodes: [], lines: [], boxes: [], points: [], paths: [], handle };
   const cmap = cmapR.value;
-  const norm0 = a.normKind === 'log' ? logNorm(a.vmin, a.vmax) : normalize(a.vmin, a.vmax);
-  const norm = autoscaleNorm(norm0, a.values);
+  const norm = a.norm;
   const [L, R, B, T] = a.extent;
   const xs = [tx(f, L), tx(f, R)], ys = [ty(f, B), ty(f, T)];
   const dx0 = Math.min(xs[0], xs[1]), dx1 = Math.max(xs[0], xs[1]);
