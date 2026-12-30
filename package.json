@@ -92,11 +92,11 @@
     "fixtures:hidpi": "INTER_DIR=${INTER_DIR:-/usr/share/fonts/opentype/inter} python3 fixtures/generate_hidpi.py"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "oxlint": "^1.94.0",
-    "playwright": "^1.65.1",
-    "typescript": "^7.0.2"
+    "oxlint": "^1.99.0",
+    "playwright": "^1.66.1",
+    "typescript": "^7.1.2"
   },
   "private": true
 }
