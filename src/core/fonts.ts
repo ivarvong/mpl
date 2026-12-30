@@ -385,10 +385,17 @@ export const missingGlyphMessage = (m: MissingGlyph): string => {
     default: return assertNever(m);
   }
 };
-/** Each message once per process, as Python's default warnings filter does. Replaceable for tests. */
+type GlyphWarningSink = false | ((msg: string) => void);
 const warned = new Set<string>();
-let glyphWarn: (msg: string) => void = (msg) => { console.warn(`UserWarning: ${msg}`); };
-export function setGlyphWarningSink(sink: (msg: string) => void): void { glyphWarn = sink; warned.clear(); }
+let glyphWarn: GlyphWarningSink = (msg) => { console.warn(`UserWarning: ${msg}`); };
+/** Configure once at startup. Passing false clears and disables both process-wide message
+ * deduplication and emission. The figure still collects its own diagnostics. Returns the old sink. */
+export function setGlyphWarningSink(sink: GlyphWarningSink): GlyphWarningSink {
+  const old = glyphWarn;
+  glyphWarn = sink;
+  warned.clear();
+  return old;
+}
 // Font shaping and layout are synchronous. Nest and restore the active collector even on
 // errors or reentrancy, and keep per-render delivery independent of console suppression.
 type GlyphContext = { readonly seen: Map<string, RenderDiagnostic>; axis: number };
@@ -411,7 +418,7 @@ function noteMissing(face: Face, ch: string): void {
     const { seen, axis } = active.value;
     seen.set(`${axis}/${face.id}/${cp}`, { kind: 'missing-glyph', axis, face: face.id, codepoint: cp, message: msg });
   }
-  if (warned.has(msg)) return;
+  if (glyphWarn === false || warned.has(msg)) return;
   warned.add(msg);
   glyphWarn(msg);
 }
