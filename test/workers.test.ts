@@ -4,6 +4,7 @@
 //   2. `cf dev`    — serves it in workerd; GET /render
 //   3. the cf build output itself is served in workerd (vite preview, cf's delegate) and rendered again
 // Both outputs must equal mpl-on-Node byte for byte and match Agg pixel for pixel. `npm run test:workers`.
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
@@ -11,7 +12,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { check, fixtures, type RuntimeOutput } from './runtime/common.ts';
 
-const ROOT = new URL('../', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const W = join(ROOT, 'test/workers');
 const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv = process.env): string =>
   execFileSync(cmd, args, { cwd: W, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -40,8 +41,8 @@ async function serveAndRender(label: string, args: string[]): Promise<{ runtime:
       try {
         const r = await fetch(`http://localhost:${port}/render`);
         if (r.ok) {
-          const j = await r.json() as { runtime: string; out: { name: string; svg: string; png64: string; pal64: string; ms: number }[] };
-          return { runtime: j.runtime, outs: j.out.map((o) => ({ name: o.name, svg: o.svg, png: Buffer.from(o.png64, 'base64'), palette: Buffer.from(o.pal64, 'base64'), ms: o.ms })) };
+          const j = await r.json() as { runtime: string; out: { name: string; svg: string; png64: string; pal64: string; stream64: string; ms: number }[] };
+          return { runtime: j.runtime, outs: j.out.map((o) => ({ name: o.name, svg: o.svg, png: Buffer.from(o.png64, 'base64'), palette: Buffer.from(o.pal64, 'base64'), stream: Buffer.from(o.stream64, 'base64'), ms: o.ms })) };
         }
       } catch { /* not up yet */ }
       if (child.exitCode !== null) break;
@@ -49,7 +50,7 @@ async function serveAndRender(label: string, args: string[]): Promise<{ runtime:
     }
     throw new Error(`${label}: no response on :${port}\n${log}`);
   } finally {
-    try { process.kill(-(child.pid ?? 0), 'SIGTERM'); } catch { /* gone */ }
+    try { if (child.pid) process.kill(-child.pid, 'SIGTERM'); } catch { /* gone */ }
   }
 }
 

@@ -39,6 +39,7 @@ function lerp(a: number, b: number, t: number): number {
 
 /** numpy.percentile(a, q, method='linear') for a finite sorted sample (q in [0, 100]). */
 export function percentileLinear(sorted: Float64Array, q: number): number {
+  if (!(q >= 0 && q <= 100)) throw new RangeError('percentile must be in [0, 100]');
   const n = sorted.length;
   if (n === 0) return NaN;
   if (n === 1) return sorted[0];
@@ -70,12 +71,17 @@ function anyNaN(xs: Float64Array): boolean {
   return false;
 }
 
+const validWhis = (w: Whis): boolean => w.kind === 'iqr' ? Number.isFinite(w.coef) && w.coef >= 0
+  : w.lo >= 0 && w.lo <= w.hi && w.hi <= 100;
+const WHIS_ERROR = 'whis requires a nonnegative finite multiplier or percentiles 0 <= lo <= hi <= 100';
+
 /** Parse whis: a float, or a length-2 percentile pair. */
 export function parseWhis(v: unknown): Result<Whis> {
-  if (typeof v === 'number' && Number.isFinite(v)) return ok({ kind: 'iqr', coef: v });
+  if (typeof v === 'number' && validWhis({ kind: 'iqr', coef: v })) return ok({ kind: 'iqr', coef: v });
   if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'number' && typeof v[1] === 'number'
     && Number.isFinite(v[0]) && Number.isFinite(v[1])) {
-    return ok({ kind: 'percentiles', lo: v[0], hi: v[1] });
+    const w: Whis = { kind: 'percentiles', lo: v[0], hi: v[1] };
+    return validWhis(w) ? ok(w) : err(WHIS_ERROR);
   }
   return err('whis must be a float or list of percentiles');
 }
@@ -90,6 +96,7 @@ export function boxplotStatsOne(
   autorange: boolean,
   label: Option<string>,
 ): BoxplotStats {
+  if (!validWhis(whis)) throw new RangeError(WHIS_ERROR);
   if (values.length === 0) return nanStats(label);
   // matplotlib: np.ma.asarray then ravel; NaNs stay and poison percentile/mean
   if (anyNaN(values)) return nanStats(label);

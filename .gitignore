@@ -9,3 +9,4 @@ tools/live/lib/
 out/
 fixtures/__pycache__/
 build/
+.venv-mpl/

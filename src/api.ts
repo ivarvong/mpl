@@ -4,7 +4,7 @@
 import { parsePaint, parseRgb } from './core/colors.ts';
 import { parseArrowStyle, parseConnectionStyle } from './core/arrow.ts';
 import { colorbarAxesToData, colorbarBands } from './core/colorbar.ts';
-import { isNumericColorArray, mapPaints, normLimits, parseColormap, parseNormKw, requireColormap, scalarToPaints } from './core/colormap.ts';
+import { applyNorm, mapPaints, parseColormap, parseNormKw, requireColormap, resolveNorm } from './core/colormap.ts';
 import { date2num, fromEpochMs } from './core/dates.ts';
 import { ConciseDateFormatter, DateFormatter, formatterSpecOf, isDateLocator, type MajorFormatter } from './core/date-formatters.ts';
 import { MARKERS } from './core/data/markers.ts';
@@ -26,7 +26,7 @@ import type { Device } from './core/frame.ts';
 import type { GridSpec, SubplotParams, SubplotSpec } from './core/gridspec.ts';
 import { gridSpec, subgridspec, subplotSpec } from './core/gridspec.ts';
 import { cellPosition, validParams } from './core/gridspec.ts';
-import { parseWeight } from './core/fonts.ts';
+import { parseWeight, withGlyphDiagnostics } from './core/fonts.ts';
 import type { RcLayer, RcValue } from './core/rc.ts';
 import { DEFAULTS } from './core/rc.ts';
 import { isNullish, isPlainObject, lookup, prop } from './core/std.ts';
@@ -38,7 +38,7 @@ import type {
   AnnotationArrow, AxisLabelStyle,
   Artist, Aspect, AxesMeta, AxesTitle, AxesTitles, DateLocatorSpec, SpinePosition, AxesRole, AxesSpec, AxisSpec, BarArtist, FillArtist, HAlign, TextArtist, TextCoords, VAlign, BarEdge, FigureSpec, AxesGrid, AxisGrid, GridLines, GridWhich, Label, LabelSpec, LegendSpec, Limits,
   AxLineArtist, AxLineThrough, Decimate, DrawStyle, ErrorbarArtist, ErrorbarHandle, LineCoords, PolygonArtist, SegmentsArtist, StickyArtist, WedgeArtist,
-  Cap, LineArtist, LineMarkers, LineStroke, LineStyle, MarkerName, Option, Orientation, Paint, Position, TightBox, Result, Rgb, Scale, Scene, Theme, TickSpec, TickGrid, TickLabelStyle, TickLabelStyles, ScatterArtist, ImageArtist, SpanArtist, TickTheme, AnnotationArtist, AnnotationCoords, AnnotationCoordPair,
+  Cap, LineArtist, LineMarkers, LineStroke, LineStyle, MarkerName, Option, Orientation, Paint, Position, TightBox, Result, Rgb, Scale, Scene, RenderDiagnostic, Theme, TickSpec, TickGrid, TickLabelStyle, TickLabelStyles, ScatterArtist, ImageArtist, Mappable, SpanArtist, TickTheme, AnnotationArtist, AnnotationCoords, AnnotationCoordPair,
 } from './core/types.ts';
 import { assertNever, err, none, ok, some, unwrap } from './core/types.ts';
 import { iolistToString } from './render/iolist.ts';
@@ -157,7 +157,7 @@ type Series =
   | { readonly kind: 'datetime'; readonly values: Float64Array };   // date numbers (days since 1970-01-01 UTC)
 
 type NumericTypedArray = Float32Array | Int8Array | Uint8Array | Uint8ClampedArray | Int16Array | Uint16Array | Int32Array | Uint32Array;
-type LayoutCacheEntry = { readonly key: unknown; readonly scene: Scene; readonly meta: readonly AxesMeta[]; readonly annot: readonly AxesAnnot[] };
+type LayoutCacheEntry = { readonly issues: readonly RenderDiagnostic[]; readonly key: unknown; readonly scene: Scene; readonly meta: readonly AxesMeta[]; readonly annot: readonly AxesAnnot[] };
 const isNumericTypedArray = (v: unknown): v is NumericTypedArray =>
   v instanceof Float32Array || v instanceof Int8Array || v instanceof Uint8Array || v instanceof Uint8ClampedArray
   || v instanceof Int16Array || v instanceof Uint16Array || v instanceof Int32Array || v instanceof Uint32Array;
@@ -184,6 +184,19 @@ function parseSeries(v: unknown, what: string): Result<Series> {
   return ok({ kind: 'numeric', values: out });
 }
 
+
+/** Joint scatter mask. Keep original indices for aligned marker arrays, without modifying input buffers. */
+function scatterOffsets(xs: Float64Array, ys: Float64Array, sizes: Float64Array, colors: Float64Array): { x: Float64Array; y: Float64Array } {
+  let x = xs, y = ys;
+  for (let i = 0; i < xs.length; i++) {
+    if (Number.isFinite(xs[i]) && Number.isFinite(ys[i]) && Number.isFinite(sizes[i % sizes.length])
+        && (!colors.length || Number.isFinite(colors[i % colors.length]))) continue;
+    if (x === xs) { x = xs.slice(); y = ys.slice(); }
+    x[i] = NaN; y[i] = NaN;
+    if (colors.length === xs.length) colors[i] = NaN;
+  }
+  return { x, y };
+}
 
 function parseImageGrid(Z: unknown): {
   readonly values: Float64Array; readonly rows: number; readonly cols: number; readonly channels: 1 | 3 | 4;
@@ -1830,7 +1843,8 @@ export class Axes {
     const f2 = typeof f2Raw === 'number' ? new Float64Array(n).fill(f2Raw) : fAxis.convert(unwrap(parseSeries(f2Raw, `${fDir}2`)));
     if (f1.length !== n || f2.length !== n) throw new RangeError(`${fn}: ${tDir}, ${fDir}1 and ${fDir}2 must have the same length, got ${n}, ${f1.length}, ${f2.length}`);
     // _get_data_mask: np.asarray(where, dtype=bool), the same size as t
-    const where: readonly boolean[] = whereRaw.kind === 'none' ? Array.from({ length: n }, () => true) : parseWhere(whereRaw.value, n, fn, tDir);
+    const requested = whereRaw.kind === 'none' ? Array.from({ length: n }, () => true) : parseWhere(whereRaw.value, n, fn, tDir);
+    const where = requested.map((on, i) => on && Number.isFinite(t[i]) && Number.isFinite(f1[i]) && Number.isFinite(f2[i]));
     const optPaint = (v: unknown): Result<Option<Paint>> => { const p = this.paint(v); return p.ok ? ok(some(p.value)) : err(p.error); };
     const color = kw.read(['color'], optPaint, (): Option<Paint> => none);
     const facecolor = kw.read(['facecolor', 'fc', 'facecolors'], optPaint, (): Option<Paint> => none);
@@ -2018,25 +2032,14 @@ export class Axes {
     const vmaxO = kw.read(['vmax'], (v): Result<Option<number>> => (typeof v === 'number' && Number.isFinite(v) ? ok(some(v)) : err('vmax must be a number')), (): Option<number> => none);
     const normKw = kw.read(['norm'], (v): Result<Option<unknown>> => ok(some(v)), (): Option<unknown> => none);
     const normParsed = unwrap(parseNormKw({ vmin: vminO, vmax: vmaxO, norm: normKw }));
-    let lo = vminO.kind === 'some' ? vminO.value : NaN;
-    let hi = vmaxO.kind === 'some' ? vmaxO.value : NaN;
-    // LogNorm autoscales a missing limit from the positive values only (LogNorm.autoscale_None)
-    if (normParsed.kind === 'log') [lo, hi] = normLimits(normParsed, values);
-    else if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-      lo = Infinity; hi = -Infinity;
-      for (let i = 0; i < values.length; i++) {
-        const v = values[i]; if (!Number.isFinite(v)) continue;
-        if (v < lo) lo = v; if (v > hi) hi = v;
-      }
-      if (!(lo <= hi)) { lo = 0; hi = 1; }
-    }
+    const norm = resolveNorm(normParsed, values);
     const origin = kw.read(['origin'], (v): Result<'upper' | 'lower'> => (v === 'upper' || v === 'lower' ? ok(v) : err("origin must be 'upper' or 'lower'")), () => 'upper' as const);
     const interp = kw.read(['interpolation'], (v): Result<ImageArtist['interpolation']> => {
       if (v === 'nearest' || v === 'none' || v === 'antialiased' || v === 'auto' || v === 'hanning' || v === 'bilinear') return ok(v);
       return err("interpolation must be 'nearest'|'none'|'antialiased'|'auto'|'hanning'|'bilinear'");
     }, () => 'auto' as const);
     const extent = kw.read(['extent'], (v): Result<readonly [number, number, number, number]> => {
-      if (!Array.isArray(v) || v.length !== 4 || !v.every((x) => typeof x === 'number')) return err('extent must be [left, right, bottom, top]');
+      if (!Array.isArray(v) || v.length !== 4 || !v.every(Number.isFinite)) return err('extent must be [left, right, bottom, top]');
       return ok([Number(v[0]), Number(v[1]), Number(v[2]), Number(v[3])]);
     }, () => (origin === 'upper'
       ? [-0.5, cols - 0.5, rows - 0.5, -0.5] as const
@@ -2050,8 +2053,8 @@ export class Axes {
     if (aspect === 'equal' || aspect === 'auto' || (typeof aspect === 'number' && aspect > 0)) this.set_aspect(aspect);
     else this.set_aspect('equal');
     const im: ImageArtist = {
-      kind: 'image', values, rows, cols, channels, cmapName: cmap.name, vmin: lo, vmax: hi,
-      normKind: normParsed.kind === 'log' ? 'log' : 'linear',
+      kind: 'image', values, rows, cols, channels, cmapName: cmap.name, vmin: norm.vmin, vmax: norm.vmax,
+      normKind: norm.kind, norm,
       extent, origin, interpolation: interp, alpha, label: lbl, clip, zorder,
     };
     this.artists.push(im);
@@ -2090,36 +2093,29 @@ export class Axes {
     };
     // c / color: a colour, a list of colours, or a numeric array (ScalarMappable)
     const cRaw = kw.get(['c', 'color']);
+    const isScalar = !isGiven(prop(kw.kw, 'color')) || isNullish(kw.kw['color']);
     const cmap = kw.read(['cmap'], parseColormap, () => unwrap(parseColormap('viridis')));
     const vmin = kw.read(['vmin'], (v): Result<Option<number>> => (typeof v === 'number' && Number.isFinite(v) ? ok(some(v)) : err('vmin must be a number')), (): Option<number> => none);
     const vmax = kw.read(['vmax'], (v): Result<Option<number>> => (typeof v === 'number' && Number.isFinite(v) ? ok(some(v)) : err('vmax must be a number')), (): Option<number> => none);
     const normKw = kw.read(['norm'], (v): Result<Option<unknown>> => ok(some(v)), (): Option<unknown> => none);
     let colorList0: readonly Paint[];
     let mappable: ScatterArtist['mappable'] = none;
-    if (cRaw.kind === 'some' && isNumericColorArray(cRaw.value)) {
-      const raw = cRaw.value;
-      const arr = raw instanceof Float64Array ? raw
-        : raw instanceof Float32Array ? Float64Array.from(raw)
-        : Array.isArray(raw) ? Float64Array.from(raw.map(Number))
-        : (() => { throw new Error('c must be a numeric array'); })();
-      if (arr.length !== 1 && arr.length !== n) throw new Error(`c has ${arr.length} values, expected 1 or ${n}`);
-      const norm = unwrap(parseNormKw({ vmin, vmax, norm: normKw }));
-      if (norm.kind === 'log') normLimits(norm, arr);   // a LogNorm with no positive limit throws a RangeError before mapping
-      colorList0 = scalarToPaints(cmap, norm, arr);
-      let lo = vmin.kind === 'some' ? vmin.value : Infinity;
-      let hi = vmax.kind === 'some' ? vmax.value : -Infinity;
-      if (norm.kind === 'log') [lo, hi] = normLimits(norm, arr);
-      else if (!(Number.isFinite(lo) && Number.isFinite(hi))) {
-        lo = Infinity; hi = -Infinity;
-        for (let i = 0; i < arr.length; i++) {
-          const v = arr[i]; if (!Number.isFinite(v)) continue;
-          if (v < lo) lo = v; if (v > hi) hi = v;
-        }
-        if (!(lo <= hi)) { lo = 0; hi = 1; }
-      }
-      mappable = some({ cmapName: cmap.name, vmin: lo, vmax: hi, normKind: norm.kind === 'log' ? 'log' as const : 'linear' as const });
+    // Only c accepts scalar data. A single RGB(A) tuple passed as color always means paint,
+    // including when its length matches the point count.
+    const raw = cRaw.kind === 'some' ? cRaw.value : [];
+    const c = raw instanceof Float64Array || isNumericTypedArray(raw) ? Array.from(raw) : raw;
+    const scalar = isScalar && Array.isArray(c) && c.length > 0 && c.every((x) => typeof x === 'number' || isNullish(x))
+      && (c.length === n || (c.length !== 3 && c.length !== 4));
+    const values = scalar ? Float64Array.from(c, (v) => isNullish(v) ? NaN : Number(v)) : new Float64Array(0);
+    if (scalar && values.length !== 1 && values.length !== n) throw new Error(`c has ${values.length} values, expected 1 or ${n}`);
+    const coords = scatterOffsets(xs, ys, sizes, values);
+    if (scalar) {
+      const norm = resolveNorm(unwrap(parseNormKw({ vmin, vmax, norm: normKw })), values);
+      colorList0 = mapPaints(cmap, applyNorm(norm, values, new Float64Array(values.length)));
+      mappable = some({ cmapName: cmap.name, vmin: norm.vmin, vmax: norm.vmax, normKind: norm.kind, norm });
     } else if (cRaw.kind === 'some') {
-      colorList0 = unwrap(parsePaintOrList(cRaw.value));
+      colorList0 = unwrap(parsePaintOrList(c));
+      if (colorList0.length !== 1 && colorList0.length !== n) throw new RangeError(`scatter: expected 1 or ${n} colors`);
       // cmap/norm/vmin/vmax with a colour c are accepted (matplotlib stores them) but do not colour the faces
     } else {
       colorList0 = [{ kind: 'solid', color: this.next('patch') }];
@@ -2135,7 +2131,7 @@ export class Axes {
     kw.done();
     const withAlpha = (p: Paint): Paint => (p.kind === 'solid' && alpha.kind === 'some' ? { kind: 'solid', color: { hex: p.color.hex, alpha: alpha.value } } : p);
     const collection = { sizesPt2: sizes, faces: colorList0.map(withAlpha), edges: edgecolorsList.map(withAlpha) };
-    const sc: ScatterArtist = { kind: 'scatter', x: xs, y: ys, shape: marker.kind === 'some' ? marker.value : 'o', edgeWidthPt: linewidths, label: lbl, clip, collection, zorder, mappable };
+    const sc: ScatterArtist = { kind: 'scatter', ...coords, shape: marker.kind === 'some' ? marker.value : 'o', edgeWidthPt: linewidths, label: lbl, clip, collection, zorder, mappable };
     this.artists.push(sc);
     this.xaxis.request(); this.yaxis.request();
     return sc;
@@ -2676,8 +2672,8 @@ const isArtist = (v: unknown): v is Artist => {
 };
 
 /** A ScalarMappable state for colorbar: imshow or numeric-c scatter. */
-const mappableOf = (a: Artist): Option<{ readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' }> => {
-  if (a.kind === 'image') return some({ cmapName: a.cmapName, vmin: a.vmin, vmax: a.vmax, normKind: a.normKind });
+const mappableOf = (a: Artist): Option<Mappable> => {
+  if (a.kind === 'image') return some(a);
   if (a.kind === 'scatter' && a.mappable.kind === 'some') return a.mappable;
   return none;
 };
@@ -2835,7 +2831,7 @@ const COLORBAR_EXTENDFRAC = 0.05;
 export class Colorbar {
   readonly ax: Axes;
   readonly orientation: 'vertical' | 'horizontal';
-  constructor(cax: Axes, m: { readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' },
+  constructor(cax: Axes, m: Mappable,
               orientation: 'vertical' | 'horizontal', cblabel: string,
               extend: 'neither' | 'min' | 'max' | 'both' = 'neither') {
     this.ax = cax;
@@ -2843,7 +2839,8 @@ export class Colorbar {
     const cmap = requireColormap(m.cmapName);
     const N = cmap.N;
     // LogNorm: the long axis takes the norm's log scale; bands sit at LogNorm.inverse of a uniform grid
-    const bands = colorbarBands({ kind: m.normKind, vmin: m.vmin, vmax: m.vmax }, N);
+    const bands = colorbarBands(m.norm, N);
+    if (typeof bands.scale === 'object') (orientation === 'vertical' ? cax.yaxis : cax.xaxis).scale = bands.scale;
     const b = bands.edges;
     const [lo, hi] = bands.lim;
     const faces = mapPaints(cmap, bands.colorAt);
@@ -2933,7 +2930,41 @@ export class Colorbar {
 }
 
 
+// Verify the emitted geometry (including path coordinates, clips and glyph positions).
+// Scanning the post-mask scene avoids rejecting supported NaN gaps in source data.
+function finiteGeometry(v: unknown): boolean {
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (v instanceof Float64Array) return v.every(Number.isFinite);
+  if (Array.isArray(v)) return v.every(finiteGeometry);
+  if (isPlainObject(v)) return Object.values(v).every(finiteGeometry);
+  return true;
+}
+
 export class Figure {
+  /** Collected for the last layout, including cache hits and savefig dpi overrides. */
+  diagnostics: readonly RenderDiagnostic[] = [];
+  /** Reject output before serialization or rasterization when a diagnostic is present. */
+  strictRendering: boolean = false;
+  /** Optional exact axis labels (including units) to check against a caller's approved measurement contract. */
+  expectedAxisLabels: readonly { readonly axis: number; readonly x: string; readonly y: string }[] = [];
+  private layoutWarnings: RenderDiagnostic[] = [];
+  private warnLayout(message: string): void {
+    this.layoutWarnings.push({ kind: 'layout', axis: -1, message });
+    console.warn(message);
+  }
+  private checkedScene(spec: FigureSpec, scene: Scene, issues: readonly RenderDiagnostic[]): Scene {
+    const all = [...this.layoutWarnings, ...issues];
+    for (const expected of this.expectedAxisLabels) {
+      const ax = spec.axes[expected.axis];
+      if (!ax || ax.xlabel !== expected.x || ax.ylabel !== expected.y) {
+        all.push({ kind: 'axis-label', axis: expected.axis, message: 'Axis label or unit differs from the required label' });
+      }
+    }
+    if (this.strictRendering && !finiteGeometry(scene)) all.push({ kind: 'invalid-geometry', axis: -1, message: 'Non-finite scene geometry' });
+    this.diagnostics = all;
+    if (this.strictRendering && all.length) throw new Error(`Rendering refused: ${all[0].message}`);
+    return scene;
+  }
   readonly theme: Theme;
   readonly widthIn: number;
   readonly heightIn: number;
@@ -3032,6 +3063,23 @@ export class Figure {
     const anchorKw = kw.read(['anchor'], anchorPair('anchor'), (): Option<readonly [number, number]> => none);
     const panchorKw = kw.read(['panchor'], anchorPair('panchor'), (): Option<readonly [number, number]> => none);
     kw.done();
+    let state: Mappable;
+    if (isArtist(mappable)) {
+      const mo = mappableOf(mappable);
+      if (mo.kind === 'none') throw new Error('colorbar: mappable has no colormap state (imshow or scatter with numeric c)');
+      state = mo.value;
+    } else {
+      let found: Option<Mappable> = none;
+      for (const p of parents) {
+        for (let i = p.artists.length - 1; i >= 0 && found.kind === 'none'; i--) {
+          const mo = mappableOf(p.artists[i]);
+          if (mo.kind === 'some') found = mo;
+        }
+      }
+      if (found.kind === 'none') throw new Error('colorbar: no mappable on Axes');
+      state = found.value;
+    }
+    if (state.vmin === state.vmax) throw new RangeError('colorbar: constant data requires distinct vmin and vmax');
     const locDefaults = {
       right: { anchor: [0.0, 0.5] as const, panchor: [1.0, 0.5] as const },
       left: { anchor: [1.0, 0.5] as const, panchor: [0.0, 0.5] as const },
@@ -3056,22 +3104,6 @@ export class Figure {
       cax.colorbarExtend = some({ lower: extLower, upper: extUpper });
       if (orientation === 'vertical') cax.set_box_aspect(aspectMade * frac);
       else cax.set_box_aspect(aspectMade / frac);
-    }
-    let state: { cmapName: string; vmin: number; vmax: number; normKind: 'linear' | 'log' };
-    if (isArtist(mappable)) {
-      const mo = mappableOf(mappable);
-      if (mo.kind === 'none') throw new Error('colorbar: mappable has no colormap state (imshow or scatter with numeric c)');
-      state = mo.value;
-    } else {
-      let found: Option<{ cmapName: string; vmin: number; vmax: number; normKind: 'linear' | 'log' }> = none;
-      for (const p of parents) {
-        for (let i = p.artists.length - 1; i >= 0 && found.kind === 'none'; i--) {
-          const mo = mappableOf(p.artists[i]);
-          if (mo.kind === 'some') found = mo;
-        }
-      }
-      if (found.kind === 'none') throw new Error('colorbar: no mappable on Axes');
-      state = found.value;
     }
     return new Colorbar(cax, state, orientation, cblabel, extend);
   }
@@ -3264,6 +3296,7 @@ export class Figure {
       return a.length === 4 && a.every((x) => typeof x === 'number') ? ok(some([Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3])])) : err('rect must be [left, bottom, right, top] in figure fractions');
     }, (): Option<readonly [number, number, number, number]> => none);
     kw.done();
+    this.layoutWarnings = [];
     if (this.axes.length === 0) return this;
     const pads = { pad, h: hPad, w: wPad };
     // the measuring pass: both autoAdjust calls read the same layout (the subplot params change only after)
@@ -3307,11 +3340,11 @@ export class Figure {
       if (found) found.members.push(i); else cells.push({ cell: ss.value, members: [i] });
     });
     // ss_to_subplots.pop(None): Axes without a SubplotSpec (fig.add_axes, a make_axes colorbar) are left out
-    if (unplaced) console.warn('UserWarning: This figure includes Axes that are not compatible with tight_layout, so results might be incorrect.');
+    if (unplaced) this.warnLayout('UserWarning: This figure includes Axes that are not compatible with tight_layout, so results might be incorrect.');
     if (cells.length === 0) return none;
     const maxRows = Math.max(...cells.map((c) => c.cell.grid.nrows)), maxCols = Math.max(...cells.map((c) => c.cell.grid.ncols));
     if (cells.some((c) => maxRows % c.cell.grid.nrows !== 0 || maxCols % c.cell.grid.ncols !== 0)) {
-      console.warn('UserWarning: tight_layout not applied: number of rows/columns in subplot specifications must be multiples of one another.');
+      this.warnLayout('UserWarning: tight_layout not applied: number of rows/columns in subplot specifications must be multiples of one another.');
       return none;
     }
     const fontIn = this.theme.font.sizePt / 72;
@@ -3342,19 +3375,19 @@ export class Figure {
     const right = gr.kind === 'some' ? 1 - gr.value : Math.max(maxOf(hspaces.map((row) => row[maxCols])), 0) + padW;
     const top = gt.kind === 'some' ? 1 - gt.value : Math.max(maxOf(vspaces[0]), 0) + padH + relH(sup.title);
     const bottom = gb.kind === 'some' ? gb.value : Math.max(maxOf(vspaces[maxRows]), 0) + padH + relH(sup.x);
-    if (left + right >= 1) { console.warn('UserWarning: Tight layout not applied. The left and right margins cannot be made large enough to accommodate all Axes decorations.'); return none; }
-    if (bottom + top >= 1) { console.warn('UserWarning: Tight layout not applied. The bottom and top margins cannot be made large enough to accommodate all Axes decorations.'); return none; }
+    if (left + right >= 1) { this.warnLayout('UserWarning: Tight layout not applied. The left and right margins cannot be made large enough to accommodate all Axes decorations.'); return none; }
+    if (bottom + top >= 1) { this.warnLayout('UserWarning: Tight layout not applied. The bottom and top margins cannot be made large enough to accommodate all Axes decorations.'); return none; }
     let wspace: Option<number> = none, hspace: Option<number> = none;
     if (maxCols > 1) {
       const hs = maxOf(hspaces.flatMap((row) => row.slice(1, -1))) + hpadIn / this.widthIn;
       const hAxes = (1 - right - left - hs * (maxCols - 1)) / maxCols;
-      if (hAxes < 0) { console.warn('UserWarning: Tight layout not applied. tight_layout cannot make Axes width small enough to accommodate all Axes decorations'); return none; }
+      if (hAxes < 0) { this.warnLayout('UserWarning: Tight layout not applied. tight_layout cannot make Axes width small enough to accommodate all Axes decorations'); return none; }
       wspace = some(hs / hAxes);
     }
     if (maxRows > 1) {
       const vs = maxOf(vspaces.slice(1, -1).flat()) + vpadIn / this.heightIn;
       const vAxes = (1 - top - bottom - vs * (maxRows - 1)) / maxRows;
-      if (vAxes < 0) { console.warn('UserWarning: Tight layout not applied. tight_layout cannot make Axes height small enough to accommodate all Axes decorations.'); return none; }
+      if (vAxes < 0) { this.warnLayout('UserWarning: Tight layout not applied. tight_layout cannot make Axes height small enough to accommodate all Axes decorations.'); return none; }
       hspace = some(vs / vAxes);
     }
     return some({ left, bottom, right: 1 - right, top: 1 - top, wspace, hspace });
@@ -3371,15 +3404,17 @@ export class Figure {
     if (hit.kind === 'some' && key === prev) {
       // Keep meta in sync with the last produced layout
       this.meta = hit.value.meta;
-      return hit.value.scene;
+      return this.checkedScene(spec, hit.value.scene, hit.value.issues);
     }
     const root = tracer.startTrace('figure.layout', { axes: this.axes.length, dpi: this.dpi, device: dev });
     try {
-      const { scene, meta, annot } = layoutFigure(spec, tracer, dev);
+      const seen = new Map<string, RenderDiagnostic>();
+      const { scene, meta, annot } = withGlyphDiagnostics(seen, () => layoutFigure(spec, tracer, dev));
+      const issues = [...seen.values()];
       this.meta = meta;
       root.setAttribute('nodes', scene.nodes.length);
-      this._layoutCache[dev] = some({ key, scene, meta, annot });
-      return scene;
+      this._layoutCache[dev] = some({ key, scene, meta, annot, issues });
+      return this.checkedScene(spec, scene, issues);
     } catch (e) { root.recordException(e); throw e; } finally { root.end(); }
   }
   /** toSVG's keywords: the id prefix, path data precision, and the annotated-SVG parts of the current layout (none for plain SVG). */
@@ -3433,9 +3468,10 @@ export class Figure {
     const spec = { ...this.spec(), dpi };
     const root = tracer.startTrace('figure.layout', { axes: this.axes.length, dpi, savefig: true });
     try {
-      const { scene } = layoutFigure(spec, tracer);
+      const seen = new Map<string, RenderDiagnostic>();
+      const { scene } = withGlyphDiagnostics(seen, () => layoutFigure(spec, tracer));
       root.setAttribute('nodes', scene.nodes.length);
-      return scene;
+      return this.checkedScene(spec, scene, [...seen.values()]);
     } catch (e) { root.recordException(e); throw e; } finally { root.end(); }
   }
 

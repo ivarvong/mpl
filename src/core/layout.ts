@@ -17,7 +17,7 @@ import { inkOf, pathNode, rectNode, snapIf } from './scene.ts';
 import { lookup } from './std.ts';
 import type { TextBox } from './text.ts';
 import { measure, placeText, pxPerPt, windowExtent } from './text.ts';
-import { resolveFace } from './fonts.ts';
+import { onGlyphAxis, resolveFace } from './fonts.ts';
 import type { TickSet } from './ticks.ts';
 import { computeTicks, scaleOf, tickSpace } from './ticks.ts';
 import type { AxisLabelStyle, HAlign, Option, Artist, AxesMeta, AxesRole, AxesSpec, AxisBelow, AxisMeta, Clip, FigureSpec, LegendEntry, Node, Placement, Position, PxBox, Rgb, TightBox, Scale, Scene, Stroke, Theme, TickTheme } from './types.ts';
@@ -640,8 +640,8 @@ function layoutParts(fig: FigureSpec, mode: LayoutMode, dev: Device, tracer: Tra
     planned.set(key, p);
     return p;
   };
-  return adjusted.map((ax, i) => tracer.span('axes.layout', { artists: ax.artists.length, role: ax.role.kind, index: i, mode }, () =>
-    layoutAxes({ ax, x: shared('x', i), y: shared('y', i), hasTwin: ax.role.kind === 'primary' && twinGroup(adjusted, i).length > 1 }, fig2, mode, dev, tracer)));
+  return adjusted.map((ax, i) => onGlyphAxis(i, () => tracer.span('axes.layout', { artists: ax.artists.length, role: ax.role.kind, index: i, mode }, () =>
+    layoutAxes({ ax, x: shared('x', i), y: shared('y', i), hasTwin: ax.role.kind === 'primary' && twinGroup(adjusted, i).length > 1 }, fig2, mode, dev, tracer))));
 }
 
 /** Each Axes' tight bbox (px, y down), as layoutFigure's meta[i].tight, without drawing what does not enter it. */

@@ -1,3 +1,4 @@
+import type { Norm } from './colormap.ts';
 // The domain model. Every composite type is a product of small unions whose
 // state count equals the number of meaningful states — no sentinel strings
 // ('None'), no optional fields, no `undefined`. Absence is a variant.
@@ -47,6 +48,11 @@ export type Ink =
   | { readonly kind: 'fill'; readonly fill: Rgb }
   | { readonly kind: 'stroke'; readonly stroke: Stroke }
   | { readonly kind: 'fillStroke'; readonly fill: Rgb; readonly stroke: Stroke };
+
+/** Figure.diagnostics after rendering. An axis index of -1 denotes a figure-level issue. */
+export type RenderDiagnostic =
+  | { readonly kind: 'missing-glyph'; readonly axis: number; readonly codepoint: number; readonly face: string; readonly message: string }
+  | { readonly kind: 'layout' | 'invalid-geometry' | 'axis-label'; readonly axis: number; readonly message: string };
 
 // ---------------------------------------------------------------- scene
 export type Seg =
@@ -228,6 +234,11 @@ export type TextArtist = {
   /** Text.rotation in degrees CCW, normalized to [0, 360) (rotation_mode='default'); 0 is horizontal. */
   readonly rotation: number;
 };
+/** Complete normalization retained for the artist, rendering and its colorbar. */
+export type Mappable = {
+  readonly cmapName: string; readonly vmin: number; readonly vmax: number;
+  readonly normKind: Norm['kind']; readonly norm: Norm;
+};
 /** Scatter: a PathCollection of identical markers at (x, y), size in pt^2 (matplotlib semantics). */
 export type ScatterArtist = {
   readonly kind: 'scatter'; readonly x: Float64Array; readonly y: Float64Array;
@@ -236,7 +247,7 @@ export type ScatterArtist = {
   /** Collection.zorder: default 1; honoured when given. */
   readonly zorder: number;
   /** ScalarMappable state when c is a numeric array; none for solid/list colours. */
-  readonly mappable: Option<{ readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log' }>;
+  readonly mappable: Option<Mappable>;
 };
 /** Axes aspect: 'auto' (default) or a fixed data aspect ratio ('equal' → 1), with adjustable='box'. */
 export type Aspect = { readonly kind: 'auto' } | { readonly kind: 'equal' } | { readonly kind: 'ratio'; readonly value: number };
@@ -310,12 +321,11 @@ export type SpanArtist = {
   readonly zorder: number;
 };
 /** imshow: ScalarMappable raster over an extent in data coordinates. */
-export type ImageArtist = {
+export type ImageArtist = Mappable & {
   readonly kind: 'image';
   /** Scalar grid, or RGB(A) packed as Float64Array length rows*cols*channels with values in 0..1. */
   readonly values: Float64Array; readonly rows: number; readonly cols: number;
   readonly channels: 1 | 3 | 4;
-  readonly cmapName: string; readonly vmin: number; readonly vmax: number; readonly normKind: 'linear' | 'log';
   readonly extent: readonly [number, number, number, number];
   readonly origin: 'upper' | 'lower';
   readonly interpolation: 'nearest' | 'none' | 'antialiased' | 'auto' | 'hanning' | 'bilinear';
@@ -356,7 +366,8 @@ export type Handle =
 export type LegendEntry = { readonly label: string; readonly handle: Handle };
 
 // ---------------------------------------------------------------- axes
-export type Scale = { readonly kind: 'linear' } | { readonly kind: 'log'; readonly base: number };
+export type TwoSlope = { readonly kind: 'twoslope'; readonly vmin: number; readonly vcenter: number; readonly vmax: number };
+export type Scale = { readonly kind: 'linear' } | { readonly kind: 'log'; readonly base: number } | TwoSlope;
 /**
  * auto: autoscale at draw (a request is pending); fixed: set_xlim, autoscaling off; view: autoscaling on but
  * no request since the view was last computed (matplotlib's viewLim when not stale), e.g. (0, 1) on an Axes

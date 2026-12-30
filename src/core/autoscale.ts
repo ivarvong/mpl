@@ -21,13 +21,15 @@ function scan(v: Float64Array, acc: Acc): void {
   acc.lo = lo; acc.hi = hi; acc.minpos = mp; acc.count += count;
 }
 function scanSpans(start: Float64Array, len: Float64Array, acc: Acc): void {
-  let lo = acc.lo, hi = acc.hi, mp = acc.minpos;
+  let lo = acc.lo, hi = acc.hi, mp = acc.minpos, count = 0;
   for (let i = 0; i < start.length; i++) {
     const p = start[i], q = p + len[i];
+    if (!Number.isFinite(p) || !Number.isFinite(q)) continue;
+    count += 2;
     if (p < lo) lo = p; if (p > hi) hi = p; if (q < lo) lo = q; if (q > hi) hi = q;
     if (p > 0 && p < mp) mp = p; if (q > 0 && q < mp) mp = q;
   }
-  acc.lo = lo; acc.hi = hi; acc.minpos = mp; acc.count += 2 * start.length;
+  acc.lo = lo; acc.hi = hi; acc.minpos = mp; acc.count += count;
 }
 /** Bbox.update_from_path on a line: _path.update_path_extents reads the path through PathNanRemover, so a vertex
  *  counts only when both of its coordinates are finite (along the data branches `ux` / `uy`). */
@@ -97,7 +99,7 @@ export function dataExtents(artists: readonly Artist[]): { readonly x: Extent; r
         }
         break;
       case 'fill': { const [T, F] = a.direction === 'x' ? [X, Y] : [Y, X]; scan(a.t, T); scan(a.f1, F); scan(a.f2, F); break; }
-      case 'scatter': scan(a.x, X); scan(a.y, Y); break;
+      case 'scatter': scanPairs(a.x, a.y, X, Y, true, true); break;
       case 'image': { const [l,r,b,tp] = a.extent; scan(Float64Array.of(l,r), X); scan(Float64Array.of(b,tp), Y); break; }
       case 'annotation': break;
       case 'span':
@@ -132,7 +134,7 @@ function rulesFor(spec: AxisSpec): LimitRules {
   switch (spec.kind) {
     case 'numeric':
       switch (spec.scale.kind) {
-        case 'linear': return { kind: 'maxn' };
+        case 'twoslope': case 'linear': return { kind: 'maxn' };
         case 'log': return { kind: 'log', base: spec.scale.base };
         default: return assertNever(spec.scale);
       }
@@ -163,7 +165,7 @@ function locatorViewLimits(r: LimitRules, lo: number, hi: number, minpos: number
 /** Scale.limit_range_for_scale */
 function limitRange(s: Scale, lo: number, hi: number, minpos: number): readonly [number, number] {
   switch (s.kind) {
-    case 'linear': return [lo, hi];
+    case 'twoslope': case 'linear': return [lo, hi];
     case 'log': { const mp = Number.isFinite(minpos) ? minpos : 1e-300; return [lo <= 0 ? mp : lo, hi <= 0 ? mp : hi]; }
     default: return assertNever(s);
   }
