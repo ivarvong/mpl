@@ -1,24 +1,22 @@
 name: oracle
 # Regenerate matplotlib oracle files on linux/amd64 (the environment docs/fixtures.md requires), without Docker on a laptop.
-# Dispatch on a branch: gh workflow run oracle.yml --ref <branch> -f cmd='python fixtures/generate_additions.py'
-# The run uploads every file the command created or changed as the `oracle-out` artifact; nothing is pushed.
+# Dispatch regenerates only known generators from the reviewed tree. Outputs require separate review.
 on:
   workflow_dispatch:
-    inputs:
-      cmd:
-        description: shell command to run from the repo root (e.g. python fixtures/generate_additions.py)
-        required: true
-        default: python fixtures/generate_additions.py
 permissions:
   contents: read
 jobs:
   generate:
-    runs-on: ubuntu-latest
-    container: python:3.12-slim
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - name: Python deps (fixtures/requirements.txt)
-        run: pip install -q -r fixtures/requirements.txt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # checkout@v7
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # setup-python@v6
+        with:
+          python-version: '3.12.14'
+      - name: Install hash-locked wheels
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r fixtures/requirements-linux-py312.txt
       - name: Inter v4.0 static OTFs (the build src/fonts/inter-*.ts was baked from)
         run: |
           python - <<'EOF'
@@ -30,7 +28,7 @@ jobs:
               "Inter-Bold.otf": "00fd6f4691ee8884a33b46bf45851b341927c37c30064f558e1befb242971c49",
           }
           z = zipfile.ZipFile(io.BytesIO(urllib.request.urlopen("https://github.com/rsms/inter/releases/download/v4.0/Inter-4.0.zip").read()))
-          d = "/usr/share/fonts/opentype/inter"
+          d = os.path.join(os.environ["RUNNER_TEMP"], "inter")
           os.makedirs(d, exist_ok=True)
           for name, sha in want.items():
               b = z.read(f"extras/otf/{name}")
@@ -45,10 +43,26 @@ jobs:
           python -c "import matplotlib, matplotlib.ft2font as ft, numpy; print(matplotlib.__version__, ft.__freetype_version__, numpy.__version__)"
       - name: Snapshot
         run: find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/before.sha
-      - name: Run
+      - name: Generate the reviewed reference families
         env:
-          CMD: ${{ inputs.cmd }}
-        run: sh -c "$CMD"
+          INTER_DIR: ${{ runner.temp }}/inter
+          FORCE: '1'
+        run: |
+          set -eu
+          for suite in generate generate_additions generate_dates generate_hidpi; do
+            python - "$suite" <<'PY'
+          import os, runpy, sys
+          from pathlib import Path
+          import matplotlib
+          matplotlib.use("Agg")
+          from matplotlib import font_manager
+          for font in Path(os.environ["INTER_DIR"]).glob("*.otf"):
+              font_manager.fontManager.addfont(font)
+          sys.path.insert(0, os.path.abspath("fixtures"))
+          sys.argv = ["fixtures/" + sys.argv[1] + ".py"]
+          runpy.run_path(sys.argv[0], run_name="__main__")
+          PY
+          done
       - name: Collect new and changed files
         run: |
           find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/after.sha
@@ -58,7 +72,7 @@ jobs:
           cp /tmp/before.sha /tmp/out/before.sha
           tar -cf /tmp/out/changed.tar -T /tmp/changed.txt
           cp /tmp/changed.txt /tmp/out/changed.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # upload-artifact@v4
         with:
           name: oracle-out
           path: /tmp/out

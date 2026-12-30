@@ -7,12 +7,12 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # checkout@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # setup-node@v7
         with:
-          node-version: 24
+          node-version: 24.22.3
           cache: npm
       - run: npm ci
       - run: npm run check
@@ -23,14 +23,22 @@ jobs:
           npm run build
           node --input-type=module -e "const m = await import('./dist/browser/index.js'); const [f, ax] = m.subplots(); ax.plot([1,2,3],[1,4,9]); if (!f.toSVG().includes('<svg')) throw new Error('no svg'); if (f.toPNGSync().length < 100) throw new Error('no png')"
 
+      - name: Check archive imports, declarations, licenses and inventories
+        run: sh scripts/verify-package.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # upload-artifact@v4
+        with:
+          name: mpl-package-${{ github.sha }}
+          path: build/evidence/
+          if-no-files-found: error
+
   # dist/browser in headless Chromium: SVG + PNG identical to Node and pixel-exact against Agg
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # checkout@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # setup-node@v7
         with:
-          node-version: 24
+          node-version: 24.22.3
           cache: npm
       - run: npm ci
       - name: Playwright version
@@ -38,7 +46,7 @@ jobs:
         run: echo "version=$(node -p "require('./node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         id: pw-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-chromium-headless-shell
@@ -52,12 +60,12 @@ jobs:
 
   # the same cases in workerd, built and served by the Cloudflare CLI `cf` (no wrangler)
   workers:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # checkout@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # setup-node@v7
         with:
-          node-version: 24
+          node-version: 24.22.3
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -69,12 +77,12 @@ jobs:
 
   # minified + gzipped bundle within 2% of size-budget.json
   size:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # checkout@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # setup-node@v7
         with:
-          node-version: 24
+          node-version: 24.22.3
           cache: npm
       - run: npm ci
       - run: npm run test:size
